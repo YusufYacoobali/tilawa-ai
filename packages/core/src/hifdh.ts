@@ -65,23 +65,30 @@ export function createHifdhSequence(
     )
       start--;
     for (let wi = start; wi <= Math.min(start + 2, end); wi++) {
-      const a = words[wi].start,
-        stop = Math.min(index.phonemes.length, a + 14);
-      const prefix = index.phonemes.slice(a, stop);
-      const count = Math.min(8, Math.max(6, words[wi].end - a));
-      const target = prefix.slice(0, count);
-      if (target.length < 4) continue;
-      if (heard.includes(target)) return true;
-      if (count >= 7)
-        for (let at = 0; at + count <= heard.length; at++) {
-          let differences = 0;
-          for (let j = 0; j < count; j++)
-            if (target[j] !== heard[at + j]) differences++;
-          if (differences <= 1) return true;
-        }
+      if (fitsWord(wi)) return true;
     }
     return false;
   }
+  function fitsWord(wi: number) {
+    const offset = words[wi].start;
+    const count = Math.min(8, Math.max(6, words[wi].end - offset));
+    const target = index.phonemes.slice(offset, offset + count);
+    if (target.length < 4) return false;
+    if (heard.includes(target)) return true;
+    if (count < 7) return false;
+    for (let at = 0; at + count <= heard.length; at++) {
+      let differences = 0;
+      for (let j = 0; j < count; j++)
+        if (target[j] !== heard[at + j]) differences++;
+      if (differences <= 1) return true;
+    }
+    return false;
+  }
+  // A restart inferred from a shared onset can move several words backwards.
+  // Wait until the repeated word itself is acoustically supported.
+  const corroborated = (end: number) =>
+    !heard ||
+    (end < cursor - 1 ? fitsWord(end) : !entersAyah(end) || fitsNewAyah(end));
   const ref = (n: number): WordRef | null => {
     const w = words[n];
     return w ? { surah: w.surah, ayah: w.ayah, word: w.word } : null;
@@ -145,7 +152,7 @@ export function createHifdhSequence(
       end >= at &&
       end <= Math.min(at + 10, limit);
     if (local || recovery) {
-      if (heard && entersAyah(end) && !fitsNewAyah(end)) {
+      if (!corroborated(end)) {
         waiting = p;
         state = pending?.confirmed ? "awaiting_correction" : "reacquiring";
         return [position(p, false)];
@@ -237,7 +244,7 @@ export function createHifdhSequence(
       ).slice(-36);
       if (!waiting || !heard || !e.phonemes.length || pending) return [];
       const end = referenceWord(index, waiting.observed[0].word);
-      if (!fitsNewAyah(end)) return [];
+      if (!corroborated(end)) return [];
       return push({
         ...waiting,
         timeMs: (e.phonemes.at(-1)!.end + 1) * e.frameMs,

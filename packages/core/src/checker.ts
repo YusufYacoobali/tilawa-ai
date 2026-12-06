@@ -2682,6 +2682,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
   };
 
   let returningFromDeviation = false;
+  let sequenceOccurrence = 1;
   const track = (events: EngineEvent[], out: CheckerEvent[]): number | null => {
     let next: number | null = null;
     for (const e of events) {
@@ -2704,6 +2705,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         if (!trackerLocked) continue;
         const end = wordIndex(p.hifdh.last!);
         cursor = end;
+        if (occurrencesOn && p.hifdh.occurrence > sequenceOccurrence) {
+          newOccurrencePass(end);
+          sequenceOccurrence = p.hifdh.occurrence;
+          occurrence = Math.max(occurrence, sequenceOccurrence);
+        }
         if (!passage) {
           const start = wordIndex(p.hifdh.anchor!);
           passage = { from: start, to: end };

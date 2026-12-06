@@ -202,8 +202,8 @@ export function createHifdhSequence(
         pending = null;
       }
       if (end < cursor) occurrence++;
+      if (end !== cursor) advancedAt = p.timeMs;
       cursor = end;
-      advancedAt = p.timeMs;
       state = "following";
       return [...out, position(p, true)];
     }
@@ -324,7 +324,9 @@ export function createHifdhSequence(
           start = index.wordAt(at),
           end = index.wordAt(at + heard.length - 1);
         if (
-          index.words[start].start !== at ||
+          // The first consonant of a departure is sometimes lost. A unique interior
+          // run spanning two boundaries still identifies it without moving the anchor.
+          (index.words[start].start !== at && (end-start < 2 || run.length < 10)) ||
           start === end ||
           (end >= cursor - 24 && start <= cursor + 4)
         )
@@ -362,10 +364,9 @@ export function createHifdhSequence(
             run.length >= 10 && run.every(p => p.conf >= 0.65)) {
           pending.confirmed = true;
           state = "confirmed_deviation";
-          events.unshift({ ...pending.issue, state: "confirmed", timeMs: time });
-          // Subscribers see the suspicion before its confirmation.
-          const suspicion = events.findIndex(ev => ev.type === "checker" && ev.state === "suspected");
-          if (suspicion > 0) events.unshift(...events.splice(suspicion,1));
+          const positionEvent = events.pop();
+          events.push({ ...pending.issue, state: "confirmed", timeMs: time });
+          if (positionEvent?.type === "position") events.push(position(positionEvent,false));
         }
         return events;
       }
@@ -376,6 +377,7 @@ export function createHifdhSequence(
         ? {
             from: Math.max(anchor, cursor - 24),
             to: Math.min(limit, Math.max(anchor, cursor) + 4),
+            ...(pending?.confirmed && {expected:cursor+1,foreign:pending.last}),
           }
         : null;
     },

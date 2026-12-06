@@ -19,7 +19,7 @@ import { splitBoundaries } from "./multihead.js";
 
 export interface TrackerOptions {
   hint?: WordRef;
-  recoveryWindow?: () => {from: number; to: number} | null;
+  recoveryWindow?: () => {from: number; to: number; expected?: number; foreign?: number} | null;
   mode?: "free" | "memorization";
   /** Grams occurring more often than this carry too little location information to vote. */
   maxGramOccurrences?: number;
@@ -2564,7 +2564,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     end: endTake,
   };
 
-  function tryHint(ph: DecodedPhoneme, recovery?: {from: number; to: number}): PositionEvent | null {
+  function tryHint(ph: DecodedPhoneme, recovery?: {from: number; to: number; expected?: number; foreign?: number}): PositionEvent | null {
     if (!recovery && (everLocked || (hintWord < 0 && !(boundaryToken && options.recoveryWindow)))) return null;
     hinted.push(ph);
     if (hinted.length > 24) hinted.shift();
@@ -2579,6 +2579,14 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
       const heard = phones.map(p => p.p).join("");
       const offsets = index.grams.get(heard.slice(0, index.gramSize)) ?? [];
       const matches = offsets.filter(o => index.phonemes.startsWith(heard, o));
+      if (matches.length > 1 && recovery?.expected !== undefined && recovery.foreign !== undefined) {
+        const w = index.words[recovery.expected];
+        const at = w?.start;
+        if (w && matches.includes(at) && phones.length >= 9 && at+heard.length >= w.end+3 &&
+          !matches.some(o => Math.abs(index.wordAt(o)-recovery.foreign!) < 32)) {
+          matches.splice(0,matches.length,at);
+        }
+      }
       if (matches.length !== 1) {
         // An exact word shared with another passage can be shown on this page while
         // awaiting distinguishing speech. It never changes the lock or starts local tracking.

@@ -53,7 +53,7 @@ export function assessHarakah(input: Input): VowelEvidence[] {
     const next = vowels.includes(connected[left + 1] as ShortVowel)
       ? left + 2
       : left + 1;
-    if (!consonant(connected[next]) || connected[left] === connected[next])
+    if (!consonant(connected[next]))
       continue;
     const a = mapping.get(left),
       b = mapping.get(next);
@@ -87,6 +87,8 @@ export function assessHarakah(input: Input): VowelEvidence[] {
       continue;
     }
     const expected = connected.slice(left + 1, next) as ShortVowel;
+    // Identical consonants need two distinct acoustic spikes with an intervening vowel.
+    if (l.p === r.p && (!greedy || !expected || b !== a+2)) continue;
     const scores: number[] = [],
       early: (number | null)[] = [];
     for (const v of vowels) {
@@ -114,45 +116,56 @@ export function assessHarakah(input: Input): VowelEvidence[] {
         : Math.min(...legalIds.map((i) => early[i]!)) - early[h]!;
     // Variable boundary forms may change more than this vowel. Defer
     // contextual sites to a labelled wasl/waqf evaluation.
-    const stable = legal.every((form) =>
-      form.includes(connected.slice(left, next + 1)),
-    );
+    const stable = legal.every(form => {
+      if (form === connected) return true;
+      const ops = align(connected,form).filter(op => op.op !== "ins" && op.refAt >= left && op.refAt <= next);
+      return ops.length === next-left+1 && ops.every((op,i) => op.op === "match" &&
+        ops[0].op === "match" && op.obsAt === ops[0].obsAt+i);
+    });
     const clean = (heads.stats(from, to).snr ?? -Infinity) >= 8;
     const separation = scores[rank[1]] - scores[h];
     const agrees = legalIds.includes(h);
     let timingMargin: number | null = null;
-    if (!agrees && heads.timingRow(2*from) && heads.timingRow(2*to-1)) {
+    let timingBest: number | null = null, timingLead = 0;
+    if ((!agrees || separation < 2) && heads.timingRow(2*from) && heads.timingRow(2*to-1)) {
       const timingScores = vowels.map(v => ctcNll(f => heads.timingRow(f)!,
         [...(l.p+v+r.p)].map(p => ids.get(p)!), 2*from, 2*to));
+      timingBest = timingScores.indexOf(Math.min(...timingScores));
+      timingLead = Math.min(...legalIds.map(i=>timingScores[i])) - timingScores[timingBest];
       timingMargin = Math.min(...legalIds.map(i => timingScores[i])) - timingScores[h];
     }
     const legacy = margin >= 3 && separation >= 2 && (earlyMargin ?? 0) > 0 &&
       (heardVowel === greedy || (!!heardVowel && margin >= 5));
     const corroborated = !!expected && !!heardVowel && heardVowel === greedy && margin >= 2 &&
       separation >= 1.8 && (timingMargin ?? 0) >= 3;
-    const resultKind = agrees ? "agreement" : stable && clean && (legacy || corroborated) ? "candidate" : "abstain";
+    const alternate = agrees && expected && stable && clean && timingBest !== null && vowels[timingBest] &&
+      !legalIds.includes(timingBest) && timingLead >= 4 && scores[timingBest]-scores[h] <= 1.5 &&
+      early[timingBest] !== null && legalIds.every(i => early[i] !== null && early[i]!-early[timingBest!]! >= 2)
+      ? timingBest : null;
+    const resultKind = alternate !== null ? "candidate" : agrees ? "agreement" : stable && clean && (legacy || corroborated) ? "candidate" : "abstain";
     const reasons = [];
     if (!stable) reasons.push("context-sensitive legal forms");
     if (!clean) reasons.push("low signal");
-    if (margin < 3) reasons.push("final margin");
+    if (!agrees && margin < 3) reasons.push("final margin");
     if (separation < 2) reasons.push("runner-up separation");
-    if ((earlyMargin ?? 0) <= 0) reasons.push("intermediate disagreement");
+    if (!agrees && (earlyMargin ?? 0) <= 0) reasons.push("intermediate disagreement");
     if (flank < 0.7) reasons.push("weak greedy flank");
     // These heads share an encoder. Use agreement as a veto, never multiply them as independent probabilities.
-    const reliable = stable && clean && flank >= 0.7 && greedy === heardVowel && separation >= 3 &&
-      (agrees || (!!expected && !!heardVowel && margin >= 4 && (earlyMargin ?? 0) >= 1 &&
-        (timingMargin === null || timingMargin >= 1)));
+    const reliable = alternate === null && stable && clean && flank >= 0.7 && greedy === heardVowel &&
+      (agrees ? separation >= 2 : !!expected && !!heardVowel && margin >= 4 && (earlyMargin ?? 0) >= 1 &&
+        (separation >= 3 && (timingMargin === null || timingMargin >= 1) ||
+         separation >= 2 && (timingMargin ?? 0) >= 5));
     result.push({
       word,
       site: left + 1,
       expected,
-      heard: heardVowel,
+      heard: alternate === null ? heardVowel : vowels[alternate],
       greedy,
       intervalMs: [from * frameMs, to * frameMs],
-      margin,
+      margin: alternate === null ? margin : scores[h]-scores[alternate],
       scores,
-      earlyMargin,
-      result: resultKind, timingMargin, separation, flankConfidence: flank, reliable, reasons,
+      earlyMargin: alternate === null ? earlyMargin : Math.min(...legalIds.map(i=>early[i]!))-early[alternate]!,
+      result: resultKind, timingMargin: alternate === null ? timingMargin : timingLead, separation, flankConfidence: flank, reliable, reasons,
     });
   }
   return result;

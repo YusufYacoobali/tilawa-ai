@@ -166,7 +166,9 @@ export function createHifdhSequence(
       cursor = end;
       advancedAt = p.timeMs;
       state = "following";
-      return [position(p, true)];
+      const acquired = position(p, true);
+      if (c.verifiedWords?.length) acquired.hifdh!.verifiedWords = c.verifiedWords;
+      return [acquired];
     }
     // An exact declared start supplies intent even when the first acoustic match is elsewhere.
     if (anchor < 0) anchor = first;

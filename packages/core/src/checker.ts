@@ -1123,7 +1123,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
 
   const pronunciation = vowelDecisions();
   const vowelFrames = options.harakah ? new PosteriorFrames(index.tokens.size,boundaryId) : null;
-  const visitsScored = new Map<string,string>();
+  const visitsScored = new Map<string,string[]>();
   const setWindow = () => {
     const a = ayahOf[anchor!];
     lo = words[ayahFirst[Math.max(0, a - 1)]].start;
@@ -2567,9 +2567,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         const skeleton = (s: string) => s.replace(/[aiuAIU]/g,"");
         const complete = legal.some(form => skeleton(form) === skeleton(spoken));
         const key = v.word + ":" + phones[0].start;
-        const signature = phones.at(-1)!.end + ":" + spoken + ":" + complete;
-        if (visitsScored.get(key) === signature) continue;
-        visitsScored.set(key,signature);
+        const end = phones.at(-1)!.end + 1;
+        const signature = [end,spoken,complete,Math.min(vowelFrames.endFrame,end),Math.min(heads.end,end)].join(":");
+        const recent = visitsScored.get(key) ?? [];
+        if (recent.includes(signature)) continue;
+        visitsScored.set(key,[...recent.slice(-3),signature]);
         if (visitsScored.size > 128) visitsScored.delete(visitsScored.keys().next().value!);
         for (const sample of assessHarakah({ word: toRef(v.word), connected, legal,
           phones, ids: tokenId, frames: vowelFrames, heads, frameMs })) {

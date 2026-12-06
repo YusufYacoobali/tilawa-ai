@@ -60,6 +60,7 @@ export interface HifdhPosition {
   accepted: boolean;
   occurrence: number;
   deviationId?: string;
+  verifiedWords?: WordRef[];
 }
 
 export interface PositionEvent {

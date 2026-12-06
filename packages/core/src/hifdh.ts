@@ -66,6 +66,13 @@ export function createHifdhSequence(
       start--;
     for (let wi = start; wi <= Math.min(start + 2, end); wi++) {
       if (fitsWord(wi)) return true;
+      // At the immediately expected boundary, a fresh distinctive onset is
+      // enough for progress. Older speech in the window cannot satisfy this check.
+      if (!pending && wi === end && end === cursor+1) {
+        const offset = words[wi].start, onset = index.phonemes.slice(offset,Math.min(words[wi].end,offset+4));
+        if (onset.length === 4 && new Set(onset.replace(/[aiuAIU]/g,"")).size >= 2 &&
+          heard.slice(-7).includes(onset)) return true;
+      }
     }
     return false;
   }
@@ -266,7 +273,7 @@ export function createHifdhSequence(
           .filter((p) => p !== index.boundary)
           .join("")
       ).slice(-36);
-      if (!waiting || !heard || !e.phonemes.length || pending) return [];
+      if (!waiting || !heard || !e.phonemes.length) return [];
       const end = referenceWord(index, waiting.observed[0].word);
       if (!corroborated(end)) return [];
       return push({
@@ -295,7 +302,7 @@ export function createHifdhSequence(
         time = ph ? (ph.end + 1) * e.frameMs : 0;
       if (
         !ph ||
-        time - advancedAt < 900 ||
+        time - advancedAt < 600 ||
         time - probedAt < 240 ||
         tail.length < 8
       )
@@ -331,7 +338,7 @@ export function createHifdhSequence(
         );
         if (local && (local.cost < 2.5 * UNIT || local.per < 0.28)) continue;
         const w = ref(end)!;
-        return push({
+        const events = push({
           type: "position",
           v: 1,
           referenceVersion: index.version,
@@ -348,6 +355,17 @@ export function createHifdhSequence(
             },
           ],
         });
+        // Both complete remote words are already distinguishable from the expected local window.
+        if (pending && !pending.confirmed && at + heard.length >= words[end].end &&
+            run.length >= 10 && run.every(p => p.conf >= 0.65)) {
+          pending.confirmed = true;
+          state = "confirmed_deviation";
+          events.unshift({ ...pending.issue, state: "confirmed", timeMs: time });
+          // Subscribers see the suspicion before its confirmation.
+          const suspicion = events.findIndex(ev => ev.type === "checker" && ev.state === "suspected");
+          if (suspicion > 0) events.unshift(...events.splice(suspicion,1));
+        }
+        return events;
       }
       return [];
     },

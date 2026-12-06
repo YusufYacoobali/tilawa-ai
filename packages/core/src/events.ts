@@ -18,6 +18,8 @@ export interface PositionCandidate {
   word: WordRef;
   /** Words covered by the evidence so far; may cross ayahs. */
   span: WordSpan;
+  /** Complete, acoustically matched words at acquisition, excluding the live edge. */
+  verifiedWords?: WordRef[];
   confidence: number;
   /** Weighted alignment cost per observed phoneme, used only for ranking. 0 is an exact match. */
   cost: number;
@@ -137,6 +139,9 @@ export interface CheckerEvent {
   state: CheckerState;
   errorClass: ErrorClass;
   subtype?: "passage_deviation" | "vowel_substitution" | "vowel_omission" | "vowel_insertion";
+  vowelSite?: number;
+  /** Natural log-likelihood advantage, not a correctness percentage. */
+  decisionMargin?: number;
   heardAt?: WordRef;
   evidenceIntervalMs?: [number, number];
   location: WordRef;
@@ -166,6 +171,7 @@ export interface CapabilityEvent {
   referenceVersion: string;
   supported: ErrorClass[];
   unsupported: ErrorClass[];
+  checkerSupported?: ErrorClass[];
 }
 
 export type EngineEvent = PositionEvent | CheckerEvent | CapabilityEvent;

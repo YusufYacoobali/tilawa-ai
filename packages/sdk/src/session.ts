@@ -100,12 +100,14 @@ export function createEngine(options: EngineOptions): Engine {
   const { reference: index, phrases, model } = options;
   if (model.manifest.inventory !== index.inventoryId)
     throw new Error(`Model inventory ${model.manifest.inventory} does not match reference ${index.inventoryId}`);
+  const harakah = model.manifest.arch === "zipformer2-streaming-v2-multihead" && !!index.boundary;
   const caps: CapabilityEvent = {
     type: "capabilities",
     v: EVENT_SCHEMA_VERSION,
     modelVersion: model.manifest.id,
     referenceVersion: index.version,
-    ...capabilities(model.supported),
+    ...capabilities(harakah ? [...model.supported, "short_vowel"] : model.supported),
+    ...(harakah && { checkerSupported: ["short_vowel"] }),
   };
 
   function declare(p: MemorizationPassage) {
@@ -126,7 +128,7 @@ export function createEngine(options: EngineOptions): Engine {
   function start(mode: Session["mode"], passage: Session["passage"], policy: SessionPolicy = {}): Session {
     const sequence = createHifdhSequence(index, passage);
     const hint = policy.hint ?? passage?.from;
-    const trackerOptions = { mode: "free" as const, phrases, acquireMs: TRACKER_ACQUIRE_MS,
+    const trackerOptions = { mode: "free" as const, phrases, acquireMs: index.boundary ? 320 : TRACKER_ACQUIRE_MS,
       hint, recoveryWindow: sequence.recoveryWindow, refinements: policy.refinements };
     const basmala = boundaryBasmala(index);
     const passageIssues = new Map<string, CheckerEvent>();
@@ -135,7 +137,7 @@ export function createEngine(options: EngineOptions): Engine {
     const tracker = createTracker(index, trackerOptions);
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
     const checkerOptions = {
-      strict: true,
+      strict: true, harakah,
       onVowelEvidence: policy.onVowelEvidence,
       phrases,
       policy: {
@@ -144,7 +146,7 @@ export function createEngine(options: EngineOptions): Engine {
       ...(passage && { passage }),
     };
     const checker = createChecker(index, checkerOptions);
-    const listener = createListener(model, { posteriors: true, ...options.listener, onTiming: policy.onTiming, ...(policy.onVowelEvidence && { topK: index.tokens.size + 1 }) });
+    const listener = createListener(model, { posteriors: true, ...options.listener, onTiming: policy.onTiming, ...(harakah && { posteriors: true, heads: true, topK: index.tokens.size + 1 }) });
     const wordIndex = recordLegacyGaps ? new Map(index.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i])) : undefined;
     const locks: { wi: number; timeMs: number }[] = [];
     const noteLocks = (events: EngineEvent[]) => {

@@ -121,8 +121,10 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
     heads.add(h);
   }
 
+  const inputWindow = new Float32Array(m.window * m.fbank.mels);
+  const order = Uint32Array.from({length:vocab},(_,i)=>i);
   async function step(window: Float32Array[], keep: number) {
-    const x = new Float32Array(m.window * m.fbank.mels);
+    const x = inputWindow;
     window.forEach((f, i) => x.set(f, i * m.fbank.mels));
     const before = options.onTiming ? performance.now() : 0;
     const out = await model.backend.run({ x: { type: "float32", data: x, dims: [1, m.window, m.fbank.mels] }, ...states });
@@ -136,9 +138,16 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
     else snrFrames = [];
     for (let t = 0; t < n; t++) {
       const row = lp.subarray(t * vocab, (t + 1) * vocab);
-      const top = topK(row, k);
-      if (options.posteriors) for (const [id, p] of top) ids.push(id), probs.push(round4(p));
-      const [id, p] = top[0];
+      let id: number, p: number;
+      if (options.posteriors && k === vocab) {
+        order.sort((a,b) => row[b]-row[a] || a-b);
+        for (const token of order) { ids.push(token); probs.push(round4(Math.exp(row[token]))); }
+        id=order[0]; p=Math.exp(row[id]);
+      } else {
+        const top=topK(row,k);
+        if (options.posteriors) for (const [token,prob] of top) { ids.push(token); probs.push(round4(prob)); }
+        [id,p]=top[0];
+      }
       const frame = outFrames + t;
       if (id !== 0 && id === prev && open) {
         open.end = frame;

@@ -49,6 +49,7 @@ export function createHifdhSequence(
   let heard = "";
   let opening = "";
   let omittedOpening: CheckerEvent | undefined;
+  let openingOwed = -1;
   let waiting: PositionEvent | null = null;
   const entersAyah = (end: number) =>
     cursor >= 0 &&
@@ -70,10 +71,18 @@ export function createHifdhSequence(
       if (fitsWord(wi)) return true;
       // At the immediately expected boundary, a fresh distinctive onset is
       // enough for progress. Older speech in the window cannot satisfy this check.
-      if (!pending && wi === end && end === cursor+1) {
-        const offset = words[wi].start, onset = index.phonemes.slice(offset,Math.min(words[wi].end,offset+4));
-        if (onset.length === 4 && new Set(onset.replace(/[aiuAIU]/g,"")).size >= 2 &&
-          heard.slice(-7).includes(onset)) return true;
+      if (!pending && wi === end && end === cursor + 1) {
+        const offset = words[wi].start,
+          onset = index.phonemes.slice(
+            offset,
+            Math.min(words[wi].end, offset + 4),
+          );
+        if (
+          onset.length === 4 &&
+          new Set(onset.replace(/[aiuAIU]/g, "")).size >= 2 &&
+          heard.slice(-7).includes(onset)
+        )
+          return true;
       }
     }
     return false;
@@ -169,16 +178,38 @@ export function createHifdhSequence(
       advancedAt = p.timeMs;
       state = "following";
       const acquired = position(p, true);
-      if (c.verifiedWords?.length) acquired.hifdh!.verifiedWords = c.verifiedWords;
+      if (c.verifiedWords?.length)
+        acquired.hifdh!.verifiedWords = c.verifiedWords;
       // For an exact declared range, we can locate an opening omission only when the
       // FIRST acoustic phones already spell the later passage. A late lock alone proves nothing.
-      if (first >= 0 && start > first && end > start && c.per <= 0.12 &&
-          opening.length >= 8 && index.phonemes.startsWith(opening.slice(0,8),words[start].start) &&
-          !index.phonemes.startsWith(opening.slice(0,8),words[first].start)) {
-        omittedOpening = { type:"checker",v:1,errorClass:start-first === 1?"omitted_word":"skipped_passage",
-          subtype:"declared_opening",id:"declared-opening",location:ref(first)!,occurrence,timeMs:p.timeMs,
-          confidence:c.confidence,state:"confirmed" };
-        return [{...omittedOpening,state:"suspected"},omittedOpening,acquired];
+      if (
+        first >= 0 &&
+        start > first &&
+        start - first <= 24 &&
+        end > start &&
+        c.per <= 0.12 &&
+        opening.length >= 8 &&
+        index.phonemes.startsWith(opening.slice(0, 8), words[start].start) &&
+        !index.phonemes.startsWith(opening.slice(0, 8), words[first].start)
+      ) {
+        openingOwed = first;
+        omittedOpening = {
+          type: "checker",
+          v: 1,
+          errorClass: start - first === 1 ? "omitted_word" : "skipped_passage",
+          subtype: "declared_opening",
+          id: "declared-opening",
+          location: ref(first)!,
+          occurrence,
+          timeMs: p.timeMs,
+          confidence: c.confidence,
+          state: "confirmed",
+        };
+        return [
+          { ...omittedOpening, state: "suspected" },
+          omittedOpening,
+          acquired,
+        ];
       }
       return [acquired];
     }
@@ -213,9 +244,17 @@ export function createHifdhSequence(
         out.push({ ...pending.issue, state: "resolved", timeMs: p.timeMs });
         pending = null;
       }
-      if (omittedOpening && end === first && fitsWord(first)) {
-        out.push({...omittedOpening,state:"resolved",timeMs:p.timeMs});
-        omittedOpening = undefined;
+      if (omittedOpening && end === openingOwed && fitsWord(end)) {
+        openingOwed++;
+        while (
+          openingOwed < anchor &&
+          words[openingOwed].start === words[openingOwed].end
+        )
+          openingOwed++;
+        if (openingOwed >= anchor) {
+          out.push({ ...omittedOpening, state: "resolved", timeMs: p.timeMs });
+          omittedOpening = undefined;
+        }
       }
       if (end < cursor) occurrence++;
       if (end !== cursor) advancedAt = p.timeMs;
@@ -285,7 +324,13 @@ export function createHifdhSequence(
     },
     hear(e: PhonemeEvidence) {
       if (anchor < 0 && opening.length < 12)
-        opening = (opening + e.phonemes.filter(p=>p.p!==index.boundary).map(p=>p.p).join("")).slice(0,12);
+        opening = (
+          opening +
+          e.phonemes
+            .filter((p) => p.p !== index.boundary)
+            .map((p) => p.p)
+            .join("")
+        ).slice(0, 12);
       heard = (
         heard +
         e.phonemes
@@ -344,7 +389,8 @@ export function createHifdhSequence(
         if (
           // The first consonant of a departure is sometimes lost. A unique interior
           // run spanning two boundaries still identifies it without moving the anchor.
-          (index.words[start].start !== at && (end-start < 2 || run.length < 10)) ||
+          (index.words[start].start !== at &&
+            (end - start < 2 || run.length < 10)) ||
           start === end ||
           (end >= cursor - 24 && start <= cursor + 4)
         )
@@ -378,13 +424,19 @@ export function createHifdhSequence(
           ],
         });
         // Both complete remote words are already distinguishable from the expected local window.
-        if (pending && !pending.confirmed && at + heard.length >= words[end].end &&
-            run.length >= 10 && run.every(p => p.conf >= 0.65)) {
+        if (
+          pending &&
+          !pending.confirmed &&
+          at + heard.length >= words[end].end &&
+          run.length >= 10 &&
+          run.every((p) => p.conf >= 0.65)
+        ) {
           pending.confirmed = true;
           state = "confirmed_deviation";
           const positionEvent = events.pop();
           events.push({ ...pending.issue, state: "confirmed", timeMs: time });
-          if (positionEvent?.type === "position") events.push(position(positionEvent,false));
+          if (positionEvent?.type === "position")
+            events.push(position(positionEvent, false));
         }
         return events;
       }
@@ -395,7 +447,10 @@ export function createHifdhSequence(
         ? {
             from: Math.max(anchor, cursor - 24),
             to: Math.min(limit, Math.max(anchor, cursor) + 4),
-            ...(pending?.confirmed && {expected:cursor+1,foreign:pending.last}),
+            ...(pending?.confirmed && {
+              expected: cursor + 1,
+              foreign: pending.last,
+            }),
           }
         : null;
     },

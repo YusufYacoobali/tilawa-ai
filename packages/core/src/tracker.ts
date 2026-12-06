@@ -18,6 +18,7 @@ import type { HypothesisOptions } from "./hypotheses.js";
 import { splitBoundaries } from "./multihead.js";
 
 export interface TrackerOptions {
+  hint?: WordRef;
   mode?: "free" | "memorization";
   /** Grams occurring more often than this carry too little location information to vote. */
   maxGramOccurrences?: number;
@@ -2535,6 +2536,44 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     end: endTake,
   };
 
+  const hintWord = options.hint ? wordAt(options.hint) : -1;
+  let hinted: DecodedPhoneme[] = [];
+  let lastHintCell = -1;
+  function tryHint(ph: DecodedPhoneme): PositionEvent | null {
+    if (hintWord < 0 || everLocked) return null;
+    hinted.push(ph);
+    if (hinted.length > 24) hinted.shift();
+    const cell = Math.floor(ph.end * frameMs! / 240);
+    if (cell === lastHintCell || hinted.length < 6) return null;
+    lastHintCell = cell;
+    // Require a whole distinctive opening from an actual word boundary. A shared
+    // phrase (even elsewhere on the same page) must wait for distinguishing audio.
+    for (let skip = 0; skip <= Math.min(4, hinted.length - 6); skip++) {
+      const phones = hinted.slice(skip);
+      if (phones.some(p => p.conf < 0.62)) continue;
+      const heard = phones.map(p => p.p).join("");
+      const offsets = index.grams.get(heard.slice(0, index.gramSize)) ?? [];
+      const matches = offsets.filter(o => index.phonemes.startsWith(heard, o));
+      if (matches.length !== 1) continue;
+      const at = matches[0], wi = index.wordAt(at);
+      if (wordsAtDistance(wi) > 95 || index.words[wi].start !== at || at + heard.length < index.words[wi].end) continue;
+      const a = fitAt(at, heard);
+      if (!a || a.start !== at || a.cost !== 0) continue;
+      const m: Match = { offset: at, length: a.end - at, per: 0, cost: 0, votes: 0, path: a.path };
+      const candidate = toCandidate(m, Math.min(...phones.map(p => p.conf)));
+      const event: PositionEvent = { type: "position", v: EVENT_SCHEMA_VERSION, timeMs: (ph.end+1)*frameMs!,
+        referenceVersion: index.version, expected: candidate.word, observed: [candidate], state: "locked" };
+      lastFrame = Math.max(lastFrame, ph.end + 1);
+      const lock = emit(event, from => quietTrace(from, "locked"));
+      lockEvent = lock;
+      startLocal(m, j => phones[j]);
+      hinted = [];
+      return lock;
+    }
+    return null;
+  }
+  function wordsAtDistance(wi: number) { return Math.abs(wi - hintWord); }
+
   function pushPhonemes(evidence: PhonemeEvidence): EngineEvent[] {
     if (boundaryToken) {
       const split = splitBoundaries(evidence, boundaryToken);
@@ -2556,11 +2595,16 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
       if (options.acquireMs) {
         const at = Math.floor((phs[i].start * frameMs) / options.acquireMs);
         while (at > cellAt && !local) {
-          events.push(...acquire(cell));
+          if (cell.length) events.push(...acquire(cell));
           cell = [];
           cellAt++;
         }
         if (local) return [...events, ...follow({ ...evidence, phonemes: phs.slice(i), posteriors: undefined })];
+      }
+      const hintedLock = tryHint(phs[i]);
+      if (hintedLock) {
+        cell = [];
+        return [...events, hintedLock, ...follow({ ...evidence, phonemes: phs.slice(i+1), posteriors: undefined })];
       }
       if (opens && !everLocked) {
         hearOpening(phs[i]);
@@ -2576,7 +2620,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     if (!options.acquireMs) return acquire(evidence.phonemes);
     const complete = evidence.decodedTo === undefined ? 0 : Math.floor((evidence.decodedTo * frameMs) / options.acquireMs);
     while (complete > cellAt && !local) {
-      events.push(...acquire(cell));
+      if (cell.length) events.push(...acquire(cell));
       cell = [];
       cellAt++;
     }

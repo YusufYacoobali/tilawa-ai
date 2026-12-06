@@ -1,4 +1,4 @@
-import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createChecker, createTracker, trackerInput } from "@tilawa/core";
+import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, createChecker, createTracker, trackerInput } from "@tilawa/core";
 import type {
   CapabilityEvent,
   CheckerRefinements,
@@ -21,6 +21,10 @@ import type { ListenerOptions } from "./listener.js";
 import type { LoadedModel } from "./model.js";
 
 export interface SessionPolicy {
+  /** A visible word suggests a search neighbourhood. It never declares intent. */
+  hint?: WordRef;
+  /** Local developer instrumentation. Durations use a monotonic wall clock. */
+  onTiming?: (sample: { stage: "listener" | "tracker" | "checker"; ms: number }) => void;
   /** Decision 5: a self-correction (or a recovered skip) goes `suspected` then `resolved`; count it as a mistake? Default false. */
   countSelfCorrections?: boolean;
   /** When a suspected wrong or added word is confirmed. Default 2.5 s after it. */
@@ -118,10 +122,17 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   function start(mode: Session["mode"], passage: Session["passage"], policy: SessionPolicy = {}): Session {
-    const trackerOptions = { mode, phrases, acquireMs: TRACKER_ACQUIRE_MS, refinements: policy.refinements, ...(passage && { passage }) };
+    const hint = policy.hint ?? passage?.from;
+    const trackerOptions = { mode: "free" as const, phrases, acquireMs: TRACKER_ACQUIRE_MS,
+      hint, refinements: policy.refinements };
+    const sequence = createHifdhSequence(index, passage);
+    const passageIssues = new Map<string, CheckerEvent>();
+    const sequenceEvents = (events: EngineEvent[]) => events.flatMap((event) =>
+      event.type === "position" ? sequence.push(event) : [event]);
     const tracker = createTracker(index, trackerOptions);
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
     const checkerOptions = {
+      strict: true,
       phrases,
       policy: {
         countResolved: policy.countSelfCorrections ?? false, confirm: policy.confirm, minConfidence: policy.minConfidence, refinements: policy.refinements,
@@ -154,7 +165,10 @@ export function createEngine(options: EngineOptions): Engine {
     const subscribers = new Set<(e: EngineEvent) => void>();
     let queue = Promise.resolve();
     const emit = (events: EngineEvent[]) => {
-      for (const e of events) for (const s of subscribers) s(e);
+      for (const e of events) {
+        if (e.type === "checker" && e.subtype === "passage_deviation") passageIssues.set(e.id, e);
+        for (const s of subscribers) s(e);
+      }
       return events;
     };
     const recorded: PhonemeEvidence[] = [];
@@ -164,14 +178,20 @@ export function createEngine(options: EngineOptions): Engine {
     const step = (e: PhonemeEvidence) => {
       if (options.recordEvidence || model.insertionTeacher) recorded.push(e);
       // Posteriors feed the checker's local-window check only; the tracker runs on the decode.
-      const out = tracker.push(trackerInput(e));
+      const time = policy.onTiming;
+      const start = time ? performance.now() : 0;
+      const out = sequenceEvents(tracker.push(trackerInput(e)));
+      const tracked = time ? performance.now() : 0;
+      time?.({ stage: "tracker", ms: tracked - start });
       if (recordLegacyGaps) noteLocks(out);
-      return emit([...out, ...checker.push(e, out)]);
+      const checked = checker.push(sequence.suspended ? { ...e, phonemes: [] } : e, out);
+      time?.({ stage: "checker", ms: performance.now() - tracked });
+      return emit([...out, ...checked]);
     };
     const finish = () => {
-      const out = tracker.end();
+      const out = sequenceEvents(tracker.end());
       if (recordLegacyGaps) noteLocks(out);
-      return emit([...out, ...checker.end(out)]);
+      return emit([...out, ...checker.end(out), ...sequence.end()]);
     };
     /** Audio calls run one at a time even when the caller doesn't await them (an AudioWorklet callback won't). */
     const serial = <T>(f: () => Promise<T>) => {
@@ -191,7 +211,9 @@ export function createEngine(options: EngineOptions): Engine {
       pushAudio: (samples, sampleRate) =>
         serial(async () => {
           keepAudio(samples, sampleRate);
+          const start = policy.onTiming ? performance.now() : 0;
           const e = await listener.push(samples, sampleRate);
+          policy.onTiming?.({ stage: "listener", ms: performance.now() - start });
           if (e) cells.add(e);
           return feed(cells.ready(listener.decoded));
         }),
@@ -221,8 +243,12 @@ export function createEngine(options: EngineOptions): Engine {
               // Only newly certified seam additions are published at end().
               const reviewTracker = createTracker(index, trackerOptions);
               const review = createChecker(index, checkerOptions);
-              for (const e of insertionCells(enriched)) review.push(e, reviewTracker.push(trackerInput(e)));
-              review.end(reviewTracker.end());
+              const reviewSequence = createHifdhSequence(index, passage);
+              for (const e of insertionCells(enriched)) {
+                const events = reviewTracker.push(trackerInput(e)).flatMap(p => p.type === "position" ? reviewSequence.push(p) : [p]);
+                review.push(reviewSequence.suspended ? { ...e, phonemes: [] } : e, events);
+              }
+              review.end(reviewTracker.end().flatMap(p => p.type === "position" ? reviewSequence.push(p) : [p]));
               const known = new Set(checker.mistakes().filter(e => e.errorClass === "added_word")
                 .map(e => JSON.stringify(e.location)));
               const certificates = enriched.flatMap(e => e.phonemes.flatMap(p => p.seamInsertions ?? []));
@@ -244,7 +270,7 @@ export function createEngine(options: EngineOptions): Engine {
         return feed(cells.ready(decoded));
       },
       endEvidence: () => [...feed(cells.rest()), ...finish()],
-      mistakes: () => [...checker.mistakes(), ...auxiliaryMistakes],
+      mistakes: () => [...checker.mistakes(), ...[...passageIssues.values()].filter(e => e.state === "confirmed" || (e.state === "resolved" && policy.countSelfCorrections)), ...auxiliaryMistakes],
       evidence: () => options.recordEvidence ? recorded : [],
     };
   }

@@ -15,3 +15,5 @@ export * from "./gating.js";
 export * from "./duration.js";
 export * from "./hypotheses.js";
 export * from "./boundary-windows.js";
+
+export * from "./hifdh.js";

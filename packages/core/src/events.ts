@@ -48,7 +48,20 @@ export interface TrackerTrace {
   decision: { fit: number; separation: number; leadEdits: number; requiredEdits: number } | null;
 }
 
+export interface HifdhPosition {
+  state: "acquiring" | "following" | "possible_mistake" | "confirmed_deviation" | "awaiting_correction" | "reacquiring" | "finished";
+  anchor: WordRef | null;
+  last: WordRef | null;
+  next: WordRef | null;
+  observed: WordRef | null;
+  confidence: number;
+  accepted: boolean;
+  occurrence: number;
+  deviationId?: string;
+}
+
 export interface PositionEvent {
+  hifdh?: HifdhPosition;
   type: "position";
   v: typeof EVENT_SCHEMA_VERSION;
   timeMs: number;
@@ -123,6 +136,9 @@ export interface CheckerEvent {
   timeMs: number;
   state: CheckerState;
   errorClass: ErrorClass;
+  subtype?: "passage_deviation" | "vowel_substitution" | "vowel_omission" | "vowel_insertion";
+  heardAt?: WordRef;
+  evidenceIntervalMs?: [number, number];
   location: WordRef;
   expected?: string;
   observed?: string;

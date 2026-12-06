@@ -102,6 +102,7 @@ export interface CheckerV2Options {
 }
 
 export interface CheckerOptions {
+  strict?: boolean;
   /** Tilawa-v2 features; see {@link CheckerV2Options}. */
   v2?: CheckerV2Options;
   /** Auxiliary listener evidence may veto only posterior-certified seam spellings. */
@@ -1121,6 +1122,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     lo = words[ayahFirst[Math.max(0, a - 1)]].start;
     const f = ayahOf[Math.max(anchor!, furthest)];
     hi = words[ayahLast[Math.min(ayahLast.length - 1, f + AHEAD_AYAHS)]].end;
+    if (options.strict && cursor >= 0) {
+      const last = Math.min(words.length - 1, Math.max(anchor!, cursor) + 5);
+      hi = Math.min(hi, words[last].end);
+    }
   };
 
   /** Per-window cost tables: every cell cost depends only on the window position and the heard phoneme. */
@@ -2664,6 +2669,19 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     for (const e of events) {
       if (e.type !== "position") continue;
       const p = e as PositionEvent;
+      if (p.hifdh) {
+        trackerLocked = p.hifdh.accepted;
+        if (!trackerLocked) continue;
+        const end = wordIndex(p.hifdh.last!);
+        cursor = end;
+        if (!passage) {
+          const start = wordIndex(p.hifdh.anchor!);
+          passage = { from: start, to: end };
+          declared = true;
+          next = start;
+        } else if (anchor === null) next = Math.max(passage.from, wordIndex(p.observed[0].span.start));
+        continue;
+      }
       // The continuation picked a copy. Held slots are judged against that member, not sealed here.
       if (p.relocated) {
         trackerLocked = true;

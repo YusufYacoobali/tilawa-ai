@@ -89,6 +89,28 @@ export function createHifdhSequence(
   const corroborated = (end: number) =>
     !heard ||
     (end < cursor - 1 ? fitsWord(end) : !entersAyah(end) || fitsNewAyah(end));
+  // A short, recognisable skip over whole ayahs can first appear as a
+  // single global lock at the end of an utterance. Require evidence for two
+  // words of that nearby ayah and retain the skipped sequence for correction.
+  function skippedAyahs(end: number) {
+    if (cursor < 0 || end <= cursor + 4 || end > cursor + 16) return false;
+    const before = words[cursor],
+      after = words[end],
+      nextWord = words[cursor + 1];
+    if (
+      !nextWord ||
+      after.surah !== before.surah ||
+      nextWord.ayah === before.ayah ||
+      after.ayah <= nextWord.ayah ||
+      after.ayah > nextWord.ayah + 2
+    )
+      return false;
+    let supported = 0;
+    for (let i = end; i > cursor && words[i].ayah === after.ayah; i--) {
+      if (fitsWord(i) && ++supported >= 2) return true;
+    }
+    return false;
+  }
   const ref = (n: number): WordRef | null => {
     const w = words[n];
     return w ? { surah: w.surah, ayah: w.ayah, word: w.word } : null;
@@ -191,10 +213,11 @@ export function createHifdhSequence(
     } else if (!pending || end < pending.last || end > pending.last + 4) {
       if (pending)
         out.push({ ...pending.issue, state: "uncertain", timeMs: p.timeMs });
+      const skip = skippedAyahs(end);
       const issue: CheckerEvent = {
         type: "checker",
         v: 1,
-        errorClass: "wrong_word",
+        errorClass: skip ? "skipped_passage" : "wrong_word",
         subtype: "passage_deviation",
         id: "deviation-" + ++serial,
         state: "suspected",
@@ -204,9 +227,10 @@ export function createHifdhSequence(
         occurrence,
         heardAt: c.word,
       };
-      pending = { issue, last: end, confirmed: false };
-      state = "possible_mistake";
+      pending = { issue, last: end, confirmed: skip };
+      state = skip ? "confirmed_deviation" : "possible_mistake";
       out.push(issue);
+      if (skip) out.push({ ...issue, state: "confirmed" });
     } else if (end > pending.last) {
       pending.confirmed = true;
       state = "confirmed_deviation";

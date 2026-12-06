@@ -2514,12 +2514,12 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
   };
 
   const assessVisits = (visits: Pick<Visit,"word"|"obsFrom"|"obsTo"|"covered">[], issues: Map<number,Issue>,
-      final: boolean, out: CheckerEvent[]) => {
+      final: boolean, out: CheckerEvent[], stream = obs) => {
       if (!trackerLocked || !vowelFrames?.completeInventory) return;
       const started = options.onHarakahTiming ? performance.now() : 0;
       for (const v of visits) {
         if (v.word > cursor || v.obsFrom < 0 || v.obsTo <= v.obsFrom) continue;
-        const phones = obs.slice(v.obsFrom, v.obsTo);
+        const phones = stream.slice(v.obsFrom, v.obsTo);
         if (phones.some(p => p.junk)) continue;
         const w = words[v.word], connected = ref.slice(w.start,w.end);
         const allForms = index.wordForms?.[v.word] ?? [connected];
@@ -2527,7 +2527,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         const skeleton = (s: string) => s.replace(/[aiuAIU]/g,"");
         const complete = allForms.some(form => skeleton(form) === skeleton(spoken));
         const first = phones[0].start, end = phones.at(-1)!.end + 1;
-        const before = obs[v.obsFrom-1], after = obs[v.obsTo];
+        const before = stream[v.obsFrom-1], after = stream[v.obsTo];
         const context = {
           onset: !!before && first-before.end <= 4,
           continuation: !!after && !after.junk && after.start-end <= 4,
@@ -2968,8 +2968,28 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       if (openingPronunciation) {
         const [first,last]=openingPronunciation;
         const forms=words.slice(first,last+1).map(w=>ref.slice(w.start,w.end));
-        const visits=openingWordVisits(forms,obs.map(p=>p.p).join("")).map(v=>({...v,word:first+v.word}));
-        assessVisits(visits,new Map(),false,out);
+        // Lexical recovery may already have discarded phones in the opening. Decode
+        // the bounded posterior history using its original (absolute) frame clock.
+        const stream: Heard[] = [];
+        const tokens=["",...index.tokens];
+        let previous=0;
+        if (vowelFrames) for (let f=Math.max(vowelFrames.startFrame,vowelFrames.endFrame-320); f<vowelFrames.endFrame; f++) {
+          const row=vowelFrames.row(f);
+          let id=0;
+          for (let k=1;k<row.length;k++) if (row[k]>row[id]) id=k;
+          if (id && id===previous) stream[stream.length-1].end=f;
+          else if (id) stream.push({p:tokens[id],start:f,end:f,conf:Math.exp(row[id])});
+          previous=id;
+        }
+        const visits=openingWordVisits(forms,stream.map(p=>p.p).join("")).map(v=>({...v,word:first+v.word}));
+        assessVisits(visits,new Map(),false,out,stream);
+        if (options.onVowelEvidence && vowelFrames) for (let wi=first; wi<=last; wi++) {
+          if (visits.some(v=>v.word===wi)) continue;
+          const connected=forms[wi-first];
+          for (const sample of assessHarakah({word:toRef(wi),connected,legal:[connected],phones:[],
+            frames:vowelFrames,heads,ids:tokenId,frameMs,context:{onset:false,continuation:false}}))
+            options.onVowelEvidence(sample);
+        }
         openingPronunciation=null;
       }
       anchorOn(next, events);

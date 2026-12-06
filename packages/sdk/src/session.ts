@@ -184,7 +184,8 @@ export function createEngine(options: EngineOptions): Engine {
       // Posteriors feed the checker's local-window check only; the tracker runs on the decode.
       const time = policy.onTiming;
       const start = time ? performance.now() : 0;
-      const out = sequenceEvents(tracker.push(trackerInput(e)));
+      const recovered = sequence.hear(e);
+      const out = [...recovered, ...sequenceEvents(tracker.push(trackerInput(e)))];
       out.push(...sequence.inspect(e));
       const tracked = time ? performance.now() : 0;
       time?.({ stage: "tracker", ms: tracked - start });

@@ -27,6 +27,31 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
   let latest: PositionEvent | undefined;
   let advancedAt = 0, probedAt = 0;
   const tail: DecodedPhoneme[] = [];
+  let heard = "";
+  let waiting: PositionEvent | null = null;
+  const entersAyah = (end: number) => cursor >= 0 && end > cursor &&
+    (words[end].ayah !== words[cursor].ayah || words[end].surah !== words[cursor].surah);
+  // A weak local alignment can drift into the expected next ayah while the
+  // speaker is actually somewhere else. Corroborate the new ayah itself.
+  function fitsNewAyah(end: number) {
+    const w = words[end];
+    let start = end;
+    while (start > 0 && words[start-1].surah === w.surah && words[start-1].ayah === w.ayah) start--;
+    for (let wi=start; wi<=Math.min(start+2,end); wi++) {
+      const a = words[wi].start, stop = Math.min(index.phonemes.length, a+14);
+      const prefix = index.phonemes.slice(a, stop);
+      const count = Math.min(8, Math.max(6, words[wi].end-a));
+      const target = prefix.slice(0,count);
+      if (target.length < 4) continue;
+      if (heard.includes(target)) return true;
+      if (count >= 7) for (let at=0; at+count<=heard.length; at++) {
+        let differences=0;
+        for(let j=0;j<count;j++) if (target[j]!==heard[at+j]) differences++;
+        if(differences<=1) return true;
+      }
+    }
+    return false;
+  }
   const ref = (n: number): WordRef | null => {
     const w = words[n];
     return w ? { surah: w.surah, ayah: w.ayah, word: w.word } : null;
@@ -66,6 +91,12 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
     // A global re-lock can span several already-spoken local words after an interruption.
     const recovery = !!pending && start >= repeatFloor && start <= at + 3 && end >= at && end <= Math.min(at + 10, limit);
     if (local || recovery) {
+      if (heard && entersAyah(end) && !fitsNewAyah(end)) {
+        waiting = p;
+        state = pending?.confirmed ? "awaiting_correction" : "reacquiring";
+        return [position(p,false)];
+      }
+      waiting = null;
       if (pending) {
         // A single coincidental word during a confirmed departure is not a correction.
         if (pending.confirmed && (c.confidence < 0.15 || (end === start && end !== at + 1))) {
@@ -84,6 +115,7 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
     // Reaching the end of a selected range is not an unrelated passage deviation.
     if (cursor === limit && start <= limit + 1 && end <= limit + 1) return [position(p, false)];
     // Only distinct words from one acoustically coherent remote run can confirm a deviation.
+    waiting = null;
     const where = next();
     if (!where || c.confidence < 0.12 || c.per > 0.32 || c.cost > 0.32) {
       state = pending?.confirmed ? "awaiting_correction" : "reacquiring";
@@ -113,6 +145,13 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
       if (pending && !pending.confirmed) out.push({ ...pending.issue, state: "uncertain", timeMs: latest!.timeMs });
       if (latest) out.push(position(latest, false));
       return out;
+    },
+    hear(e: PhonemeEvidence) {
+      heard = (heard + e.phonemes.map(p=>p.p).filter(p=>p!==index.boundary).join("")).slice(-36);
+      if (!waiting || !heard || !e.phonemes.length || pending) return [];
+      const end = referenceWord(index, waiting.observed[0].word);
+      if (!fitsNewAyah(end)) return [];
+      return push({...waiting,timeMs:(e.phonemes.at(-1)!.end+1)*e.frameMs});
     },
     // When the expected sequence stalls, test a short, *unique* remote phrase.
     // This diagnostic has no authority to move either the local search or the checker.

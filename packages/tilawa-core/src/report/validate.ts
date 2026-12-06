@@ -61,7 +61,11 @@ export function reportProblems(r: unknown): string[] {
   else {
     if (session.mode !== "free" && session.mode !== "memorization") e.push("session.mode must be free or memorization");
     const p = session.passage;
-    if (p !== null) {
+    if (isObj(p) && "from" in p) {
+      const valid = (v: unknown): v is { surah:number; ayah:number; word:number } => isObj(v) && isInt(v.surah, 1) && v.surah <= 114 && isInt(v.ayah, 1) && isInt(v.word, 1);
+      const {from, to} = p;
+      if (!valid(from) || !valid(to) || [from.surah - to.surah, from.ayah - to.ayah, from.word - to.word].find(n => n !== 0)! > 0) e.push("Invalid ordered word passage");
+    } else if (p !== null) {
       if (!isObj(p) || !isInt(p.surah, 1) || p.surah > 114 || !isInt(p.fromAyah, 1) || !isInt(p.toAyah, 1) || p.toAyah < p.fromAyah)
         e.push("session.passage must be null or {surah, fromAyah, toAyah}");
     }

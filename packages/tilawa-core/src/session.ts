@@ -45,7 +45,7 @@ export interface ResolvedSessionPolicy {
 }
 
 /** The declared passage: its first and last words, and the ayah range it was declared with. */
-export interface DeclaredPassage extends MemorizationPassage {
+export type DeclaredPassage = MemorizationPassage & {
   from: WordRef;
   to: WordRef;
 }
@@ -152,7 +152,7 @@ export function createEngine(options: EngineOptions): Engine {
     },
     startMemorization(passage, policy) {
       const s = inner.startMemorization(passage, policy);
-      const declared: DeclaredPassage = { surah: passage.surah, fromAyah: passage.fromAyah, toAyah: passage.toAyah, ...s.passage! };
+      const declared: DeclaredPassage = { ...passage, ...s.passage! };
       return wrap(s, declared, resolvePolicy(policy, frameMs), capsOf(s), rate);
     },
     startFreeRecitation(policy) {

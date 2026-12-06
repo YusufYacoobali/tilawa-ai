@@ -4,5 +4,5 @@
  * the SDK. REPO is recorded in src/engine/SOURCE.json (shipped in dist); it names where the pinned commit was
  * first published and becomes "github.com/yazinsai/tilawa" at the next promotion.
  */
-export const REPO = "github.com/yazinsai/tilawa";
-export const COMMIT = "22ceb06376770dadd339efbcd36a1abc947d7621";
+export const REPO = "github.com/YusufYacoobali/tilawa-ai";
+export const COMMIT = "a4d7fb9b0aebbb55f26357468c6e5be14e1459ac";

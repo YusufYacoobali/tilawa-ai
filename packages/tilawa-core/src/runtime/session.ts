@@ -32,7 +32,7 @@ export interface SessionPolicy {
   evidenceMs?: number;
 }
 
-export interface MemorizationPassage {
+export type MemorizationPassage = { from: WordRef; to: WordRef } | {
   surah: number;
   fromAyah: number;
   toAyah: number;
@@ -85,6 +85,12 @@ export function createEngine(options: EngineOptions): Engine {
   };
 
   function declare(p: MemorizationPassage) {
+    if ("from" in p) {
+      const resolve = (ref: WordRef) => index.words.findIndex(w => w.surah === ref.surah && w.ayah === ref.ayah && w.word === ref.word && w.end > w.start);
+      const first = resolve(p.from), last = resolve(p.to);
+      if (first < 0 || last < first) throw new RangeError("Expected ordered, spoken Quran word boundaries");
+      return { from: { ...p.from }, to: { ...p.to } };
+    }
     const words = (ayah: number) => index.words.filter((w) => w.surah === p.surah && w.ayah === ayah && w.end > w.start);
     const first = words(p.fromAyah)[0];
     const last = words(p.toAyah).at(-1);
@@ -104,12 +110,12 @@ export function createEngine(options: EngineOptions): Engine {
     };
     const checker = createChecker(index, checkerOptions);
     const listener = createListener(model, { posteriors: true, ...options.listener });
-    const wordIndex = new Map(index.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i]));
+    const wordIndex = recordLegacyGaps ? new Map(index.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i])) : undefined;
     const locks: { wi: number; timeMs: number }[] = [];
     const noteLocks = (events: EngineEvent[]) => {
       for (const ev of events) {
         if (ev.type !== "position" || ev.state !== "locked" || !ev.expected) continue;
-        const wi = wordIndex.get(`${ev.expected.surah}:${ev.expected.ayah}:${ev.expected.word}`);
+        const wi = wordIndex?.get(`${ev.expected.surah}:${ev.expected.ayah}:${ev.expected.word}`);
         if (wi !== undefined && locks.at(-1)?.wi !== wi) locks.push({ wi, timeMs: ev.timeMs });
       }
     };

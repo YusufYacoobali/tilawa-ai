@@ -1,6 +1,6 @@
 {
-  "repo": "github.com/yazinsai/tilawa",
-  "commit": "22ceb06376770dadd339efbcd36a1abc947d7621",
+  "repo": "github.com/YusufYacoobali/tilawa-ai",
+  "commit": "a4d7fb9b0aebbb55f26357468c6e5be14e1459ac",
   "files": {
     "assets/phrases-v1.json": "0277d8dd78d6042795c1332b5a322d08eb71e262a79ce8887b6d66b08c53f688",
     "assets/ref-v2.json": "f236384ea91e81ad554ba2777bc4073c3ff41e34120343a8a474571c577b7727",
@@ -51,7 +51,7 @@
     "src/runtime/react-native.ts": "1f26b29e4b9fd75d5d35c7e05a0ee61b3ffdde0a463b986cc7a3a9e28ad7c042",
     "src/runtime/registry.ts": "a2c2b081c273ebd9fa32dfcae25a64ec1431f7a4f4ca96cdb07b91e35f237d98",
     "src/runtime/seam-insertion.ts": "f231cca2687c47a6af0700a73b2aefa244aced5f8fe6a37fd4c6075fa2258602",
-    "src/runtime/session.ts": "bb7e815febf2a5ce0238c0e62142b71c8fbcdac0ebf446f546e5a8f407594c7c",
+    "src/runtime/session.ts": "8db7e3f3866752d9e1d3c415fbfbbcdcba43acdca283159175be8c36b626ad77",
     "src/runtime/snr.ts": "1432b2e11d764d9276d746b738797450ffc993b9189ea4172258342783431766",
     "src/runtime/wav.ts": "6ed9ba467f10563ca4bacb371aa4dea05a632964dd126dc7934bbb9c818fab5a",
     "src/runtime/web.ts": "289468345e082ece4f689556d34d01de87f0a7e961775f76e0644dc8c0df4b89",

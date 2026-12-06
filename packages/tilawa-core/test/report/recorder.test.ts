@@ -58,7 +58,7 @@ describe("createRecorder: timing and cropping", () => {
       sdkVersion: "1.0.0", modelId: "zipformer-tajweed", modelVersion: "2026.11.1", modelSha256: "a".repeat(64),
       referenceVersion: "ref-v2", eventSchema: 1, tier: "full", backend: "wasm",
     });
-    expect(r.session).toEqual({ mode: "memorization", passage: { surah: 18, fromAyah: 60, toAyah: 70 }, policy: { minConfidence: 0.6 }, startedAt: s.startedAt, vad: false });
+    expect(r.session).toEqual({ mode: "memorization", passage: { from: {surah:18,ayah:60,word:1}, to: {surah:18,ayah:70,word:9} }, policy: { minConfidence: 0.6 }, startedAt: s.startedAt, vad: false });
     expect(r.incidents[0].claim).toEqual({ answer: "no", note: "fine" });
     expect(r.incidents[0].markedAt).toEqual({ sessionMs: 6000, wallMs: Date.UTC(2026, 10, 11, 12) });
     expect(r.consent).toEqual(CONSENT);

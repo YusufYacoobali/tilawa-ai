@@ -575,7 +575,7 @@ function unref(t: unknown) {
 export function passageOf(p: RecordableSession["passage"]): ReportPassage | null {
   if (!p) return null;
   if ("surah" in p) return { surah: p.surah, fromAyah: p.fromAyah, toAyah: p.toAyah };
-  return { surah: p.from.surah, fromAyah: p.from.ayah, toAyah: p.to.ayah };
+  return { from: { ...p.from }, to: { ...p.to } };
 }
 
 /**

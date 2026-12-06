@@ -18,7 +18,7 @@ export type {
 } from "../engine/index.js";
 export type { CapabilityEvent, EngineEvent, SessionPolicy } from "../session.js";
 import type { EngineEvent, SessionPolicy } from "../session.js";
-import type { PhonemeEvidence } from "../engine/index.js";
+import type { PhonemeEvidence, WordRef } from "../engine/index.js";
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* Report artifact (contract section 6, schema "tilawa.report/1").                                               */
@@ -26,7 +26,7 @@ import type { PhonemeEvidence } from "../engine/index.js";
 
 export const REPORT_SCHEMA = "tilawa.report/1";
 
-export interface ReportPassage {
+export type ReportPassage = { from: WordRef; to: WordRef } | {
   surah: number;
   fromAyah: number;
   toAyah: number;

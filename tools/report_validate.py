@@ -92,7 +92,14 @@ def report_problems(r):
             e.append("session.mode must be free or memorization")
         p = session.get("passage", 0)
         if p is not None:
-            if not (_obj(p) and _int(p.get("surah"), 1) and p["surah"] <= 114 and _int(p.get("fromAyah"), 1)
+            if _obj(p) and "from" in p:
+                def ref(v):
+                    if _obj(v) and all(_int(v.get(k), 1) for k in ("surah", "ayah", "word")) and v["surah"] <= 114:
+                        return (v["surah"], v["ayah"], v["word"])
+                first, last = ref(p["from"]), ref(p.get("to"))
+                if not first or not last or last < first:
+                    e.append("Invalid ordered word passage")
+            elif not (_obj(p) and _int(p.get("surah"), 1) and p["surah"] <= 114 and _int(p.get("fromAyah"), 1)
                     and _int(p.get("toAyah"), 1) and p["toAyah"] >= p["fromAyah"]):
                 e.append("session.passage must be null or {surah, fromAyah, toAyah}")
         if not _obj(session.get("policy")):

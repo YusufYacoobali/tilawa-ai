@@ -298,6 +298,8 @@ interface Issue {
 }
 
 interface Open {
+  skippedTo?: number;
+  replacement?: string;
   id: string;
   issue: Issue;
   sinceMs: number;
@@ -530,6 +532,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
   const confirmedSkips: { word: number; last: number }[] = [];
   const overlapsConfirmedSkip = (word: number, last: number) => confirmedSkips.some((s) => word <= s.last && s.word <= last);
   const emitted: CheckerEvent[] = [];
+  // A word occupying a missing slot may initially align as a brief restart. Preserve its sound
+  // until the ordinary omission checker determines whether the original slot really was skipped.
+  const strayWords = new Map<number,{ text:string; endMs:number; pass:number }>();
+  const correctedAdditions = new Set<string>();
   let seq = 0;
 
   const event = (o: Open, state: CheckerState, confidence?: number): CheckerEvent => {
@@ -541,10 +547,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       id: o.id,
       timeMs: nowMs,
       state,
-      errorClass: issue.cls,
+      errorClass: o.replacement && issue.cls === "omitted_word" ? "wrong_word" : issue.cls,
       location: toRef(issue.word),
       expected: ref.slice(words[issue.word].start, words[issue.last].end),
       ...(issue.heardUnion ? { observed: issue.heardUnion.observed } : issue.observed !== undefined ? { observed: issue.observed } : {}),
+      ...(o.replacement && issue.cls === "omitted_word" && { observed:o.replacement }),
       confidence: conf,
       ...(occurrencesOn ? { occurrence: o.occurrence ?? occurrence } : {}),
       ...(o.due && state === "suspected" && { due: true as const }),
@@ -2513,6 +2520,18 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     setWindow();
     steps = align();
     const judged = judge(steps);
+    if (options.strict && index.boundary && judged) {
+      for (let i=1;i<judged.visits.length;i++) {
+        const prev = judged.visits[i-1], other = judged.visits[i];
+        if (other.word >= prev.word-1 || prev.obsTo !== other.obsFrom || other.obsFrom < 0) continue;
+        const phones=obs.slice(other.obsFrom,other.obsTo), text=phones.map(p=>p.p).join("");
+        const expected=nextWord(prev.word);
+        if (text.length < 5 || !phones.every(p=>!p.junk && p.conf >= 0.68) ||
+            !index.wordForms?.[other.word]?.includes(text) || index.wordForms?.[expected]?.includes(text)) continue;
+        strayWords.set(expected,{text,endMs:(phones.at(-1)!.end+1)*frameMs,pass:occurrence});
+        if(strayWords.size>24) strayWords.delete(strayWords.keys().next().value!);
+      }
+    }
     const beforeGap = pendingGap;
     noteLock();
     const issues = judged?.issues ?? new Map<number, Issue>();
@@ -2604,8 +2623,23 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     // cannot be located or reported; without this its index is out of range and the session dies.
     for (const wi of [...issues.keys()]) if (wi >= words.length) issues.delete(wi);
     furthest = Math.max(furthest, reached);
+    for (const [wi, issue] of issues) {
+      if (issue.cls === "added_word" && correctedAdditions.has(wi+":"+obs[issue.obsFrom]?.start)) issues.delete(wi);
+    }
     for (const [wi, o] of [...open]) {
       const now = issues.get(wi);
+      if (options.strict && o.issue.cls === "skipped_passage") o.skippedTo = nextWord(o.issue.last);
+      if (now?.cls === "added_word" && o.skippedTo !== undefined && now.observed &&
+          right.has(wi) && index.wordForms?.[o.skippedTo]?.includes(now.observed)) {
+        // The apparent skip was the first word of a later passage, immediately followed by a
+        // correct restart at the owed word. Keep that correction under the original issue ID.
+        correctedAdditions.add(wi+":"+obs[now.obsFrom]?.start);
+        if (correctedAdditions.size > 64) correctedAdditions.delete(correctedAdditions.values().next().value!);
+        issues.delete(wi);
+        open.delete(wi);
+        out.push(event(o,"resolved"));
+        continue;
+      }
       if (!now) {
         // Commit moved the anchor past a held slot. The accusation was made on the locked-step window;
         // keep it until the continuation, instead of dropping it because this window no longer covers it.
@@ -2626,6 +2660,9 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       if (open.has(wi) || decided.has(wi)) continue;
       if (issue.cls === "skipped_passage" && overlapsConfirmedSkip(issue.word, issue.last)) continue;
       const o: Open = { id: `${words[wi].surah}:${words[wi].ayah}:${words[wi].word}#${++seq}`, issue, sinceMs: nowMs, ...(occurrencesOn ? { occurrence } : {}) };
+      const stray = strayWords.get(wi);
+      if (issue.cls === "omitted_word" && issue.last === wi && stray && stray.pass === occurrence &&
+          nowMs >= stray.endMs && nowMs-stray.endMs <= 3500) o.replacement = stray.text;
       open.set(wi, o);
       out.push(event(o, "suspected"));
     }

@@ -172,7 +172,7 @@ export function createEngine(options: EngineOptions): Engine {
     let queue = Promise.resolve();
     const emit = (events: EngineEvent[]) => {
       for (const e of events) {
-        if (e.type === "checker" && e.subtype === "passage_deviation") passageIssues.set(e.id, e);
+        if (e.type === "checker" && (e.subtype === "passage_deviation" || e.subtype === "declared_opening")) passageIssues.set(e.id, e);
         for (const s of subscribers) s(e);
       }
       return events;

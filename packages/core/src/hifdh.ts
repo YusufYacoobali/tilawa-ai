@@ -47,6 +47,8 @@ export function createHifdhSequence(
     probedAt = 0;
   const tail: DecodedPhoneme[] = [];
   let heard = "";
+  let opening = "";
+  let omittedOpening: CheckerEvent | undefined;
   let waiting: PositionEvent | null = null;
   const entersAyah = (end: number) =>
     cursor >= 0 &&
@@ -168,12 +170,22 @@ export function createHifdhSequence(
       state = "following";
       const acquired = position(p, true);
       if (c.verifiedWords?.length) acquired.hifdh!.verifiedWords = c.verifiedWords;
+      // For an exact declared range, we can locate an opening omission only when the
+      // FIRST acoustic phones already spell the later passage. A late lock alone proves nothing.
+      if (first >= 0 && start > first && end > start && c.per <= 0.12 &&
+          opening.length >= 8 && index.phonemes.startsWith(opening.slice(0,8),words[start].start) &&
+          !index.phonemes.startsWith(opening.slice(0,8),words[first].start)) {
+        omittedOpening = { type:"checker",v:1,errorClass:start-first === 1?"omitted_word":"skipped_passage",
+          subtype:"declared_opening",id:"declared-opening",location:ref(first)!,occurrence,timeMs:p.timeMs,
+          confidence:c.confidence,state:"confirmed" };
+        return [{...omittedOpening,state:"suspected"},omittedOpening,acquired];
+      }
       return [acquired];
     }
     // An exact declared start supplies intent even when the first acoustic match is elsewhere.
     if (anchor < 0) anchor = first;
     const at = Math.max(anchor, cursor);
-    const repeatFloor = Math.max(anchor, at - 24);
+    const repeatFloor = Math.max(omittedOpening ? first : anchor, at - 24);
     const local = end >= repeatFloor && end <= Math.min(limit, at + 4);
     // A global re-lock can span several already-spoken local words after an interruption.
     const recovery =
@@ -200,6 +212,10 @@ export function createHifdhSequence(
         }
         out.push({ ...pending.issue, state: "resolved", timeMs: p.timeMs });
         pending = null;
+      }
+      if (omittedOpening && end === first && fitsWord(first)) {
+        out.push({...omittedOpening,state:"resolved",timeMs:p.timeMs});
+        omittedOpening = undefined;
       }
       if (end < cursor) occurrence++;
       if (end !== cursor) advancedAt = p.timeMs;
@@ -268,6 +284,8 @@ export function createHifdhSequence(
       return out;
     },
     hear(e: PhonemeEvidence) {
+      if (anchor < 0 && opening.length < 12)
+        opening = (opening + e.phonemes.filter(p=>p.p!==index.boundary).map(p=>p.p).join("")).slice(0,12);
       heard = (
         heard +
         e.phonemes

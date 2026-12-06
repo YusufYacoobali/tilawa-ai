@@ -139,7 +139,7 @@ export interface CheckerEvent {
   timeMs: number;
   state: CheckerState;
   errorClass: ErrorClass;
-  subtype?: "passage_deviation" | "vowel_substitution" | "vowel_omission" | "vowel_insertion";
+  subtype?: "declared_opening" | "passage_deviation" | "vowel_substitution" | "vowel_omission" | "vowel_insertion";
   vowelSite?: number;
   /** Natural log-likelihood advantage, not a correctness percentage. */
   decisionMargin?: number;

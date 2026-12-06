@@ -114,7 +114,12 @@ export function scorePronunciation(input: PronunciationInput, stage: Stage = "pr
     // This cancels unrelated errors without treating that joint spelling as legal.
     const cost=forms.map(f=>likelihood(f));
     const expectedIndex=values.indexOf(expected);
-    const legalAt=values.map((_,i)=>i).filter(i=>legal.includes(forms[i]) || i===expectedIndex);
+    const allowed = new Set<ShortVowel>([expected]);
+    for (const form of legal) {
+      const mapped=project(connected,form,site);
+      if (mapped) allowed.add(form.slice(mapped.at,mapped.at+mapped.width) as ShortVowel);
+    }
+    const legalAt=values.map((_,i)=>i).filter(i=>allowed.has(values[i]) || legal.includes(forms[i]));
     const contrasts=([0,1,2] as const).map(h=>{
       const legalCost=Math.min(bestLegal[h],...legalAt.map(i=>cost[i][h]));
       return cost.map((c,i)=>{
@@ -156,14 +161,15 @@ export function scorePronunciation(input: PronunciationInput, stage: Stage = "pr
     const runners=[1,2,3].filter(i=>i!==heardIndex);
     if (stage!=="presence" || !presence) runners.push(0);
     const lead=fused[heardIndex]-Math.max(...runners.filter(i=>i!==heardIndex).map(i=>fused[i]));
-    const votes=availableHeads.filter(h=>contrasts[h][heardIndex]>=(h===2?2:1)).length;
-    const strong=availableHeads.filter(h=>contrasts[h][heardIndex]>=(h===2?4:2)).length;
+    const votingHeads=multi?availableHeads:[0];
+    const votes=votingHeads.filter(h=>contrasts[h][heardIndex]>=(h===2?2:1)).length;
+    const strong=votingHeads.filter(h=>contrasts[h][heardIndex]>=(h===2?4:2)).length;
     const signal=clean && located;
     const coherentAgreement = agreement && !availableHeads.some(h =>
       contrasts[h].some((d,i) => !legalAt.includes(i) && d >= (h===2?5:3)));
     const absenceSupported = !!heard || (width===1 && !edge && exact &&
       main[0]>=3 && (!availableTiming || fine[0]>=6) && peak[expectedIndex]<0.22);
-    const candidate=absenceSupported && !agreement && signal && fused[heardIndex]>=1.3 && votes>=Math.min(2,availableHeads.length) && lead>=0.8;
+    const candidate=absenceSupported && !agreement && signal && fused[heardIndex]>=1.3 && votes>=Math.min(2,votingHeads.length) && lead>=0.8;
     // Two heads can sharply distinguish *which* vowel was voiced while the
     // intermediate layer still favours the legal form. Require a localized main
     // vowel spike and separation from both other voiced alternatives on both heads.
@@ -172,7 +178,7 @@ export function scorePronunciation(input: PronunciationInput, stage: Stage = "pr
     const voicedConsensus = stage === "presence" && !!expected && !!heard &&
       peak[heardIndex]>=0.7 && identityLead(main)>=3 && identityLead(fine)>=4 && lead>=1;
     const reliable=signal && (agreement ? coherentAgreement && peak[heardIndex]>=0.6 && lead>=1 :
-      (candidate || voicedConsensus) && !!expected && !!heard && presence && strong>=2 && (lead>=2.2 || voicedConsensus) &&
+      (candidate || voicedConsensus) && !!expected && !!heard && presence && strong>=(multi?2:1) && (lead>=2.2 || voicedConsensus) &&
       (main[heardIndex]>=2 || (mid[heardIndex]>=3 && fine[heardIndex]>=6 && main[heardIndex]>=-1)));
     const result=coherentAgreement && signal?"agreement":candidate || reliable && !agreement?"candidate":"abstain";
     const reasons:string[]=[];

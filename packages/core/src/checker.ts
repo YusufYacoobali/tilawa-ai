@@ -2522,16 +2522,21 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         const phones = obs.slice(v.obsFrom, v.obsTo);
         if (phones.some(p => p.junk)) continue;
         const w = words[v.word], connected = ref.slice(w.start,w.end);
-        const legal = index.wordForms?.[v.word] ?? [connected];
+        const allForms = index.wordForms?.[v.word] ?? [connected];
         const spoken = phones.map(p => p.p).join("");
         const skeleton = (s: string) => s.replace(/[aiuAIU]/g,"");
-        const complete = legal.some(form => skeleton(form) === skeleton(spoken));
+        const complete = allForms.some(form => skeleton(form) === skeleton(spoken));
         const first = phones[0].start, end = phones.at(-1)!.end + 1;
         const before = obs[v.obsFrom-1], after = obs[v.obsTo];
         const context = {
           onset: !!before && first-before.end <= 4,
           continuation: !!after && !after.junk && after.start-end <= 4,
         };
+        // Grade connected endings only after distinct evidence on both sides of
+        // the seam. A long gap or an unresolved final word keeps all pausal forms.
+        const joined = context.onset && context.continuation && before && after &&
+          first-before.end<=2 && after.start-end<=2 && before.conf>=0.8 && after.conf>=0.8;
+        const legal = joined ? [connected,index.waslForms?.[v.word] ?? connected] : allForms;
         const closed = final || !!after;
         const key = v.word + ":" + first;
         const signature = [end,spoken,closed,context.onset,context.continuation,

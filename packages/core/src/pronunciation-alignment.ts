@@ -1,3 +1,4 @@
+import { align } from "./align.js";
 // Locate a pronunciation on one shared word interval. Short vowels are interchangeable
 // during localization, so choosing the reference vowel cannot determine its timestamp.
 export const short = (p: string) => p === "a" || p === "i" || p === "u";
@@ -45,4 +46,23 @@ export function locatePronunciation(form: string, ids: ReadonlyMap<string, numbe
     for (let t=a;t<b;t++) if (rows[t-from][ids.get(form[k])!] >= Math.log(0.25)) { supported++; break; }
   }
   return { spans, consonants, supported };
+}
+
+// Match only inside an already accepted Quran span. No result changes the Hifdh cursor.
+// A full edit path allows an intervening changed vowel without losing the word address.
+export function openingWordVisits(forms: readonly string[], heard: string) {
+  const written=forms.join("");
+  if (!written || written.length>150 || heard.length>220) return [];
+  const offsets: number[]=[];
+  forms.forEach((form,i)=>{for(const _ of form) offsets.push(i);});
+  const visits = new Map<number,{word:number;obsFrom:number;obsTo:number;covered:number}>();
+  for (const op of align(written,heard)) {
+    if (op.op==="ins" || op.op==="del") continue;
+    const wi=offsets[op.refAt];
+    const v=visits.get(wi) ?? {word:wi,obsFrom:op.obsAt,obsTo:op.obsAt+1,covered:0};
+    v.obsTo=op.obsAt+1;
+    if (op.op==="match" && consonant(op.ref)) v.covered++;
+    visits.set(wi,v);
+  }
+  return [...visits.values()].filter(v=>v.covered>=2 && v.covered>=[...forms[v.word]].filter(consonant).length-1);
 }

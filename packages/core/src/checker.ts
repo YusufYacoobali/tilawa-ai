@@ -1,3 +1,4 @@
+import { openingWordVisits } from "./pronunciation-alignment.js";
 import { referenceWord } from "./hifdh.js";
 import { assessHarakah, vowelDecisions, type VowelEvidence } from "./checker-harakah.js";
 import { align as editPath } from "./align.js";
@@ -1131,6 +1132,8 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
 
   const pronunciation = vowelDecisions();
   const vowelFrames = options.harakah ? new PosteriorFrames(index.tokens.size,boundaryId) : null;
+  let openingPronunciation: [number,number] | null = null;
+  let sawPronunciationAnchor = false;
   const visitsScored = new Map<string,string[]>();
   const setWindow = () => {
     const a = ayahOf[anchor!];
@@ -2510,6 +2513,46 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     return out;
   };
 
+  const assessVisits = (visits: Pick<Visit,"word"|"obsFrom"|"obsTo"|"covered">[], issues: Map<number,Issue>,
+      final: boolean, out: CheckerEvent[]) => {
+      if (!trackerLocked || !vowelFrames?.completeInventory) return;
+      const started = options.onHarakahTiming ? performance.now() : 0;
+      for (const v of visits) {
+        if (v.word > cursor || v.obsFrom < 0 || v.obsTo <= v.obsFrom) continue;
+        const phones = obs.slice(v.obsFrom, v.obsTo);
+        if (phones.some(p => p.junk)) continue;
+        const w = words[v.word], connected = ref.slice(w.start,w.end);
+        const legal = index.wordForms?.[v.word] ?? [connected];
+        const spoken = phones.map(p => p.p).join("");
+        const skeleton = (s: string) => s.replace(/[aiuAIU]/g,"");
+        const complete = legal.some(form => skeleton(form) === skeleton(spoken));
+        const first = phones[0].start, end = phones.at(-1)!.end + 1;
+        const before = obs[v.obsFrom-1], after = obs[v.obsTo];
+        const context = {
+          onset: !!before && first-before.end <= 4,
+          continuation: !!after && !after.junk && after.start-end <= 4,
+        };
+        const closed = final || !!after;
+        const key = v.word + ":" + first;
+        const signature = [end,spoken,closed,context.onset,context.continuation,
+          Math.min(vowelFrames.endFrame,end),Math.min(heads.end,end)].join(":");
+        const recent = visitsScored.get(key) ?? [];
+        if (recent.includes(signature)) continue;
+        visitsScored.set(key,[...recent.slice(-3),signature]);
+        if (visitsScored.size > 128) visitsScored.delete(visitsScored.keys().next().value!);
+        for (const sample of assessHarakah({ word: toRef(v.word), connected, legal,
+          context, phones, ids: tokenId, frames: vowelFrames, heads, frameMs })) {
+          options.onVowelEvidence?.(sample);
+          // An incompletely heard lexical replacement can still be assessed. Publish
+          // a separate warning only when its own acoustic word identity is supported.
+          if (!complete && (!sample.localized || issues.has(v.word))) continue;
+          if (!sample.heard && sample.result === "candidate" && !closed) continue;
+          out.push(...pronunciation.assess(sample,complete || (closed && v.covered >= connected.length-1),occurrence,nowMs));
+        }
+      }
+      options.onHarakahTiming?.(performance.now()-started);
+  };
+
   const evaluate = (out: CheckerEvent[], final: boolean) => {
     // The session ended, or the cursor left the span, before a unique continuation arrived.
     // Frozen slot accusations were judged on the committed window; this copy is the one they name.
@@ -2576,42 +2619,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       issues.set(candidate.word, candidate);
       right.delete(candidate.word);
     }
-    if (trackerLocked && vowelFrames?.completeInventory && judged) {
-      const started = options.onHarakahTiming ? performance.now() : 0;
-      for (const v of judged.visits) {
-        if (v.word > cursor || v.obsFrom < 0 || v.obsTo <= v.obsFrom) continue;
-        const phones = obs.slice(v.obsFrom, v.obsTo);
-        if (phones.some(p => p.junk)) continue;
-        const w = words[v.word], connected = ref.slice(w.start,w.end);
-        const legal = index.wordForms?.[v.word] ?? [connected];
-        const spoken = phones.map(p => p.p).join("");
-        const skeleton = (s: string) => s.replace(/[aiuAIU]/g,"");
-        const complete = legal.some(form => skeleton(form) === skeleton(spoken));
-        const first = phones[0].start, end = phones.at(-1)!.end + 1;
-        const before = obs[v.obsFrom-1], after = obs[v.obsTo];
-        const context = {
-          onset: !!before && first-before.end <= 4,
-          continuation: !!after && !after.junk && after.start-end <= 4,
-        };
-        const closed = final || !!after;
-        const key = v.word + ":" + first;
-        const signature = [end,spoken,closed,context.onset,context.continuation,
-          Math.min(vowelFrames.endFrame,end),Math.min(heads.end,end)].join(":");
-        const recent = visitsScored.get(key) ?? [];
-        if (recent.includes(signature)) continue;
-        visitsScored.set(key,[...recent.slice(-3),signature]);
-        if (visitsScored.size > 128) visitsScored.delete(visitsScored.keys().next().value!);
-        for (const sample of assessHarakah({ word: toRef(v.word), connected, legal,
-          context, phones, ids: tokenId, frames: vowelFrames, heads, frameMs })) {
-          options.onVowelEvidence?.(sample);
-          // An incompletely heard lexical replacement can still be assessed. Publish
-          // a separate warning only when its own acoustic word identity is supported.
-          if (!complete && (!sample.localized || issues.has(v.word))) continue;
-          out.push(...pronunciation.assess(sample,complete || (closed && v.covered >= connected.length-1),occurrence,nowMs));
-        }
-      }
-      options.onHarakahTiming?.(performance.now()-started);
-    }
+    if (judged) assessVisits(judged.visits,issues,final,out);
     // Only the support-path addition is removed. Keep the wrong word's decision evidence and report the
     // combined heard span, so absorbing a tail cannot promote an uncertain wrong word into a warning.
     if (judged) for (const [wi, added] of [...issues]) {
@@ -2772,6 +2780,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         if (!trackerLocked) continue;
         const end = wordIndex(p.hifdh.last!);
         cursor = end;
+        if (vowelFrames && !sawPronunciationAnchor && p.hifdh.anchor) {
+          sawPronunciationAnchor = true;
+          const first = wordIndex(p.hifdh.anchor);
+          if (first >= 0 && end >= first && end-first<18) openingPronunciation = [first,end];
+        }
         if (occurrencesOn && p.hifdh.occurrence > sequenceOccurrence) {
           newOccurrencePass(end);
           sequenceOccurrence = p.hifdh.occurrence;
@@ -2947,6 +2960,13 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       markPhrases(before);
       const lastPh = obs.at(-1);
       if (lastPh) nowMs = Math.max(nowMs, (lastPh.end + 1) * frameMs);
+      if (openingPronunciation) {
+        const [first,last]=openingPronunciation;
+        const forms=words.slice(first,last+1).map(w=>ref.slice(w.start,w.end));
+        const visits=openingWordVisits(forms,obs.map(p=>p.p).join("")).map(v=>({...v,word:first+v.word}));
+        assessVisits(visits,new Map(),false,out);
+        openingPronunciation=null;
+      }
       anchorOn(next, events);
       if (anchor === null) {
         if (obs.length > HISTORY) obs = obs.slice(-HISTORY);

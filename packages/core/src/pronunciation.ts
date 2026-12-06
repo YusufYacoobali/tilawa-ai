@@ -7,7 +7,6 @@ import type { PronunciationInput, ShortVowel, VowelEvidence } from "./checker-ha
 
 const values = ["", "a", "i", "u"] as const;
 type Stage = "word" | "localized" | "heads" | "presence";
-type Head = "final" | "intermediate" | "timing";
 type Site = { site: number; expected: ShortVowel };
 const sitesOf = (word: string): Site[] => [...word].flatMap((v, site) =>
   short(v) ? [{ site, expected: v as ShortVowel }] :
@@ -38,7 +37,20 @@ function project(connected: string, form: string, site: Site) {
 }
 
 export function scorePronunciation(input: PronunciationInput, stage: Stage = "presence"): VowelEvidence[] {
-  const {word, connected, phones, ids, frames, heads, frameMs} = input;
+  const {word, connected, ids, frames, heads, frameMs} = input;
+  let phones=input.phones;
+  // Shared boundary alternatives correct a single neighbouring consonant leaking
+  // into a visit. Vowel identities do not enter this choice.
+  const skeleton=(s:string)=>s.replace(/[aiuAIU]/g,"");
+  if (stage!=="word" && phones.length>=4) {
+    const original=skeleton(phones.map(p=>p.p).join(""));
+    const alternatives=input.legal.map(skeleton);
+    if (!alternatives.includes(original)) {
+      const trims=[phones.slice(1),phones.slice(0,-1)].filter(ps=>
+        alternatives.includes(skeleton(ps.map(p=>p.p).join(""))));
+      if (trims.length===1) phones=trims[0];
+    }
+  }
   const sites=sitesOf(connected);
   const from=phones[0]?.start ?? frames.endFrame, to=(phones.at(-1)?.end ?? from-1)+1;
   const wordInterval: [number,number]=[from*frameMs,to*frameMs];
@@ -84,7 +96,6 @@ export function scorePronunciation(input: PronunciationInput, stage: Stage = "pr
   const joint=spoken!==base && bare(spoken)===bare(base) && spoken.length===base.length &&
     [...base].every((p,i)=>p===spoken[i] || short(p)&&short(spoken[i])) ? spoken : null;
   const localization=locatePronunciation(base,ids,rows,from);
-  const skeleton=(s:string)=>s.replace(/[aiuAIU]/g,"");
   const exact=legal.some(f=>skeleton(f)===skeleton(spoken));
   const supported=localization?.supported ?? 0, count=localization?.consonants ?? 0;
   const located=exact || (stage!=="word" && count>=2 && supported>=Math.max(2,count-1) &&
@@ -148,11 +159,15 @@ export function scorePronunciation(input: PronunciationInput, stage: Stage = "pr
     const votes=availableHeads.filter(h=>contrasts[h][heardIndex]>=(h===2?2:1)).length;
     const strong=availableHeads.filter(h=>contrasts[h][heardIndex]>=(h===2?4:2)).length;
     const signal=clean && located;
-    const candidate=!agreement && signal && fused[heardIndex]>=1.3 && votes>=Math.min(2,availableHeads.length) && lead>=0.8;
-    const reliable=signal && (agreement ? peak[heardIndex]>=0.6 && lead>=1 :
+    const coherentAgreement = agreement && !availableHeads.some(h =>
+      contrasts[h].some((d,i) => !legalAt.includes(i) && d >= (h===2?5:3)));
+    const absenceSupported = !!heard || (width===1 && !edge && exact &&
+      main[0]>=3 && (!availableTiming || fine[0]>=6) && peak[expectedIndex]<0.22);
+    const candidate=absenceSupported && !agreement && signal && fused[heardIndex]>=1.3 && votes>=Math.min(2,availableHeads.length) && lead>=0.8;
+    const reliable=signal && (agreement ? coherentAgreement && peak[heardIndex]>=0.6 && lead>=1 :
       candidate && !!expected && !!heard && presence && strong>=2 && lead>=2.2 &&
       (main[heardIndex]>=2 || (mid[heardIndex]>=3 && fine[heardIndex]>=6 && main[heardIndex]>=-1)));
-    const result=agreement && signal?"agreement":candidate?"candidate":"abstain";
+    const result=coherentAgreement && signal?"agreement":candidate?"candidate":"abstain";
     const reasons:string[]=[];
     if (!located) reasons.push("word localization");
     if (!clean) reasons.push("low signal");

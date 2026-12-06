@@ -4,7 +4,7 @@ This fork powers the Tilawah Android reader. Both Lite and Full run strict Hifdh
 
 For a reading session, call `startFreeRecitation({hint: {surah, ayah, word}})`. The hint prioritizes a location while the engine listens. Use `startMemorization({from, to})` for an exact word range. Both calls use the same anchored tracking. In a position event, `hifdh.anchor` identifies the beginning of the first reliable span, `hifdh.last` and `hifdh.next` track expected progress, and `hifdh.observed` carries acoustic context. Only accepted positions can reveal words. A `wrong_word` checker event with subtype `passage_deviation` can later resolve under the same ID.
 
-Opt-in `onVowelEvidence` collects local short-vowel likelihoods for research. The production capability list continues to cover wrong, omitted and added words and skipped passages. Independent learner recordings are needed to validate Harakah grading.
+On both v2 tiers, the on-device checker assesses internal short vowels during ordinary listening. A `short_vowel` event includes its phonetic site, evidence interval and recitation occurrence. The checker can request a repeat or confirm a strongly supported substitution. Detailed local likelihood export is optional through `onVowelEvidence`. Learner precision and recall have yet to be established on independently labelled speech.
 
 `@tilawa/core` is TypeScript with no runtime dependencies. You install the ONNX Runtime for your platform as a peer dependency.
 

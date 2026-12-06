@@ -1,5 +1,5 @@
 import { referenceWord } from "./hifdh.js";
-import { assessHarakah, type VowelEvidence } from "./checker-harakah.js";
+import { assessHarakah, vowelDecisions, type VowelEvidence } from "./checker-harakah.js";
 import { align as editPath } from "./align.js";
 import { EVENT_SCHEMA_VERSION } from "./events.js";
 import type { CheckerEvent, CheckerState, EngineEvent, MemorizationErrorClass, PositionEvent, WordRef } from "./events.js";
@@ -105,6 +105,8 @@ export interface CheckerV2Options {
 
 export interface CheckerOptions {
   strict?: boolean;
+  harakah?: boolean;
+  onHarakahTiming?: (ms: number) => void;
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Tilawa-v2 features; see {@link CheckerV2Options}. */
   v2?: CheckerV2Options;
@@ -297,6 +299,8 @@ interface Issue {
 }
 
 interface Open {
+  skippedTo?: number;
+  replacement?: string;
   id: string;
   issue: Issue;
   sinceMs: number;
@@ -529,6 +533,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
   const confirmedSkips: { word: number; last: number }[] = [];
   const overlapsConfirmedSkip = (word: number, last: number) => confirmedSkips.some((s) => word <= s.last && s.word <= last);
   const emitted: CheckerEvent[] = [];
+  // A word occupying a missing slot may initially align as a brief restart. Preserve its sound
+  // until the ordinary omission checker determines whether the original slot really was skipped.
+  const strayWords = new Map<number,{ text:string; endMs:number; pass:number }>();
+  const correctedAdditions = new Set<string>();
   let seq = 0;
 
   const event = (o: Open, state: CheckerState, confidence?: number): CheckerEvent => {
@@ -540,10 +548,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       id: o.id,
       timeMs: nowMs,
       state,
-      errorClass: issue.cls,
+      errorClass: o.replacement && issue.cls === "omitted_word" ? "wrong_word" : issue.cls,
       location: toRef(issue.word),
       expected: ref.slice(words[issue.word].start, words[issue.last].end),
       ...(issue.heardUnion ? { observed: issue.heardUnion.observed } : issue.observed !== undefined ? { observed: issue.observed } : {}),
+      ...(o.replacement && issue.cls === "omitted_word" && { observed:o.replacement }),
       confidence: conf,
       ...(occurrencesOn ? { occurrence: o.occurrence ?? occurrence } : {}),
       ...(o.due && state === "suspected" && { due: true as const }),
@@ -1120,7 +1129,9 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     if (ayahFinished(ayah) && ayah > settled) settled = ayah;
   };
 
-  let lastVowelFrame = -1;
+  const pronunciation = vowelDecisions();
+  const vowelFrames = options.harakah ? new PosteriorFrames(index.tokens.size,boundaryId) : null;
+  const visitsScored = new Map<string,string[]>();
   const setWindow = () => {
     const a = ayahOf[anchor!];
     lo = words[ayahFirst[Math.max(0, a - 1)]].start;
@@ -2510,6 +2521,18 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     setWindow();
     steps = align();
     const judged = judge(steps);
+    if (options.strict && index.boundary && judged) {
+      for (let i=1;i<judged.visits.length;i++) {
+        const prev = judged.visits[i-1], other = judged.visits[i];
+        if (other.word >= prev.word-1 || prev.obsTo !== other.obsFrom || other.obsFrom < 0) continue;
+        const phones=obs.slice(other.obsFrom,other.obsTo), text=phones.map(p=>p.p).join("");
+        const expected=nextWord(prev.word);
+        if (text.length < 5 || !phones.every(p=>!p.junk && p.conf >= 0.68) ||
+            !index.wordForms?.[other.word]?.includes(text) || index.wordForms?.[expected]?.includes(text)) continue;
+        strayWords.set(expected,{text,endMs:(phones.at(-1)!.end+1)*frameMs,pass:occurrence});
+        if(strayWords.size>24) strayWords.delete(strayWords.keys().next().value!);
+      }
+    }
     const beforeGap = pendingGap;
     noteLock();
     const issues = judged?.issues ?? new Map<number, Issue>();
@@ -2537,17 +2560,6 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     }
     if (!judged && !issues.size) return;
     if (judged) steps = judged.steps;
-    if (options.onVowelEvidence && trackerLocked && frames && judged && index.boundary) {
-      for (const v of judged.visits) {
-        const phones = obs.slice(v.obsFrom, v.obsTo);
-        if (v.word >= cursor || v.obsFrom < 0 || !phones.length || phones[0].start <= lastVowelFrame || phones.some(p=>p.junk)) continue;
-        lastVowelFrame = phones[0].start;
-        const w = words[v.word];
-        const connected = ref.slice(w.start, w.end);
-        for (const sample of assessHarakah({ word: toRef(v.word), connected, legal: index.wordForms?.[v.word] ?? [connected],
-          phones, ids: tokenId, frames, heads, frameMs })) options.onVowelEvidence(sample);
-      }
-    }
     const head = judged?.head ?? cursor;
     const reached = judged?.furthest ?? cursor;
     const right = judged?.right ?? new Set<number>();
@@ -2563,6 +2575,32 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       if (supported(candidate, true) !== true) continue;
       issues.set(candidate.word, candidate);
       right.delete(candidate.word);
+    }
+    if (trackerLocked && vowelFrames?.completeInventory && judged) {
+      const started = options.onHarakahTiming ? performance.now() : 0;
+      for (const v of judged.visits) {
+        if (v.word > cursor || v.obsFrom < 0 || issues.has(v.word)) continue;
+        const phones = obs.slice(v.obsFrom, v.obsTo);
+        if (!phones.length || phones.some(p => p.junk)) continue;
+        const w = words[v.word], connected = ref.slice(w.start,w.end);
+        const legal = index.wordForms?.[v.word] ?? [connected];
+        const spoken = phones.map(p => p.p).join("");
+        const skeleton = (s: string) => s.replace(/[aiuAIU]/g,"");
+        const complete = legal.some(form => skeleton(form) === skeleton(spoken));
+        const key = v.word + ":" + phones[0].start;
+        const end = phones.at(-1)!.end + 1;
+        const signature = [end,spoken,complete,Math.min(vowelFrames.endFrame,end),Math.min(heads.end,end)].join(":");
+        const recent = visitsScored.get(key) ?? [];
+        if (recent.includes(signature)) continue;
+        visitsScored.set(key,[...recent.slice(-3),signature]);
+        if (visitsScored.size > 128) visitsScored.delete(visitsScored.keys().next().value!);
+        for (const sample of assessHarakah({ word: toRef(v.word), connected, legal,
+          phones, ids: tokenId, frames: vowelFrames, heads, frameMs })) {
+          options.onVowelEvidence?.(sample);
+          out.push(...pronunciation.assess(sample,complete,occurrence,nowMs));
+        }
+      }
+      options.onHarakahTiming?.(performance.now()-started);
     }
     // Only the support-path addition is removed. Keep the wrong word's decision evidence and report the
     // combined heard span, so absorbing a tail cannot promote an uncertain wrong word into a warning.
@@ -2588,8 +2626,23 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     // cannot be located or reported; without this its index is out of range and the session dies.
     for (const wi of [...issues.keys()]) if (wi >= words.length) issues.delete(wi);
     furthest = Math.max(furthest, reached);
+    for (const [wi, issue] of issues) {
+      if (issue.cls === "added_word" && correctedAdditions.has(wi+":"+obs[issue.obsFrom]?.start)) issues.delete(wi);
+    }
     for (const [wi, o] of [...open]) {
       const now = issues.get(wi);
+      if (options.strict && o.issue.cls === "skipped_passage") o.skippedTo = nextWord(o.issue.last);
+      if (now?.cls === "added_word" && o.skippedTo !== undefined && now.observed &&
+          right.has(wi) && index.wordForms?.[o.skippedTo]?.includes(now.observed)) {
+        // The apparent skip was the first word of a later passage, immediately followed by a
+        // correct restart at the owed word. Keep that correction under the original issue ID.
+        correctedAdditions.add(wi+":"+obs[now.obsFrom]?.start);
+        if (correctedAdditions.size > 64) correctedAdditions.delete(correctedAdditions.values().next().value!);
+        issues.delete(wi);
+        open.delete(wi);
+        out.push(event(o,"resolved"));
+        continue;
+      }
       if (!now) {
         // Commit moved the anchor past a held slot. The accusation was made on the locked-step window;
         // keep it until the continuation, instead of dropping it because this window no longer covers it.
@@ -2610,6 +2663,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       if (open.has(wi) || decided.has(wi)) continue;
       if (issue.cls === "skipped_passage" && overlapsConfirmedSkip(issue.word, issue.last)) continue;
       const o: Open = { id: `${words[wi].surah}:${words[wi].ayah}:${words[wi].word}#${++seq}`, issue, sinceMs: nowMs, ...(occurrencesOn ? { occurrence } : {}) };
+      const stray = strayWords.get(wi);
+      if (issue.cls === "omitted_word" && issue.last === wi && stray && stray.pass === occurrence &&
+          judged?.visits.some(v => v.word === nextWord(wi) && v.obsFrom > 0 &&
+            (obs[v.obsFrom-1].end+1)*frameMs === stray.endMs)) o.replacement = stray.text;
       open.set(wi, o);
       out.push(event(o, "suspected"));
     }
@@ -2860,7 +2917,19 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       }
       const out: CheckerEvent[] = [];
       frameMs = evidence.frameMs;
-      if (frames && evidence.posteriors) frames.append(evidence.posteriors);
+      if (evidence.posteriors) {
+        const p = evidence.posteriors;
+        vowelFrames?.append(p);
+        // Preserve the lexical checker's original top-five contract. The live listener sorts rows by probability.
+        if (vowelFrames && p.k > 5 && frames) {
+          const ids: number[] = [], probs: number[] = [];
+          for (let i = 0; i < p.nFrames; i++) for (let k = 0; k < 5; k++) {
+            ids.push(p.ids[i*p.k+k]); probs.push(p.probs[i*p.k+k]);
+          }
+          frames.append({...p,k:5,ids,probs});
+        } else frames?.append(p);
+        vowelFrames?.dropBefore(vowelFrames.endFrame - 512);
+      }
       const next = track(events, out);
       const before = obs.length;
       obs.push(...evidence.phonemes.map((p) => ({ ...p })));
@@ -2890,10 +2959,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       const next = track(events, out);
       anchorOn(next, events);
       evaluate(out, true);
+      out.push(...pronunciation.finish(nowMs));
       return out;
     },
     mistakes() {
-      return emitted.filter((e) => e.state === "confirmed" || (policy.countResolved && e.state === "resolved"));
+      return [...emitted.filter((e) => e.state === "confirmed" || (policy.countResolved && e.state === "resolved")), ...pronunciation.mistakes(!!policy.countResolved)];
     },
     durations() {
       return durations?.all() ?? [];

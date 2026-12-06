@@ -19,7 +19,7 @@ import { splitBoundaries } from "./multihead.js";
 
 export interface TrackerOptions {
   hint?: WordRef;
-  recoveryWindow?: () => {from: number; to: number} | null;
+  recoveryWindow?: () => {from: number; to: number; expected?: number; foreign?: number} | null;
   mode?: "free" | "memorization";
   /** Grams occurring more often than this carry too little location information to vote. */
   maxGramOccurrences?: number;
@@ -2024,6 +2024,18 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     if (!lockedOn) events.push(...evaluateSuffix(phonemes.length));
     if (lockedOn) {
       lockEvent = events.at(-1) as PositionEvent;
+      const candidate = lockEvent.observed[0];
+      if (candidate && boundaryToken && options.recoveryWindow && lockedOn.path) {
+        const verified: WordRef[] = [];
+        const matched = new Set(lockedOn.path.flatMap(op => op.op === "match" &&
+          observedConf[op.obsAt] >= 0.6 ? [lockedOn!.offset + op.refAt] : []));
+        for (let wi = firstWord(lockedOn); wi < wordOf(candidate.word); wi++) {
+          const w = index.words[wi];
+          if (w.end > w.start && Array.from({length:w.end-w.start},(_,i)=>w.start+i).every(i=>matched.has(i)))
+            verified.push(ref(wi));
+        }
+        if (verified.length) candidate.verifiedWords = verified;
+      }
       startLocal(lockedOn);
       posteriors = null;
     }
@@ -2546,34 +2558,66 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
   const hintWord = options.hint ? wordAt(options.hint) : -1;
   let hinted: DecodedPhoneme[] = [];
   let lastHintCell = -1;
+  let previewWord = -1;
   return {
     push: pushPhonemes,
     end: endTake,
   };
 
-  function tryHint(ph: DecodedPhoneme, recovery?: {from: number; to: number}): PositionEvent | null {
-    if (!recovery && (hintWord < 0 || everLocked)) return null;
+  function tryHint(ph: DecodedPhoneme, recovery?: {from: number; to: number; expected?: number; foreign?: number}): PositionEvent | null {
+    if (!recovery && (everLocked || (hintWord < 0 && !(boundaryToken && options.recoveryWindow)))) return null;
     hinted.push(ph);
     if (hinted.length > 24) hinted.shift();
-    const cell = Math.floor(ph.end * frameMs! / 240);
-    if (cell === lastHintCell || hinted.length < 6) return null;
+    const cell = Math.floor(ph.end * frameMs! / 120);
+    if (cell === lastHintCell || hinted.length < 5) return null;
     lastHintCell = cell;
     // Require a whole distinctive opening from an actual word boundary. A shared
     // phrase (even elsewhere on the same page) must wait for distinguishing audio.
-    for (let skip = 0; skip <= Math.min(recovery ? 18 : 4, hinted.length - 6); skip++) {
+    for (let skip = 0; skip <= Math.min(recovery ? 18 : 6, hinted.length - 5); skip++) {
       const phones = hinted.slice(skip);
       if (phones.some(p => p.conf < 0.62)) continue;
       const heard = phones.map(p => p.p).join("");
       const offsets = index.grams.get(heard.slice(0, index.gramSize)) ?? [];
       const matches = offsets.filter(o => index.phonemes.startsWith(heard, o));
-      if (matches.length !== 1) continue;
+      if (matches.length > 1 && recovery?.expected !== undefined && recovery.foreign !== undefined) {
+        const w = index.words[recovery.expected];
+        const at = w?.start;
+        if (w && matches.includes(at) && phones.length >= 9 && at+heard.length >= w.end+3 &&
+          !matches.some(o => Math.abs(index.wordAt(o)-recovery.foreign!) < 32)) {
+          matches.splice(0,matches.length,at);
+        }
+      }
+      if (matches.length !== 1) {
+        // An exact word shared with another passage can be shown on this page while
+        // awaiting distinguishing speech. It never changes the lock or starts local tracking.
+        if (!recovery && hintWord >= 0 && skip === 0 && phones.every(p => p.conf >= 0.7)) {
+          const nearby = matches.map(at => index.wordAt(at)).filter(w => Math.abs(w-hintWord) <= 40 &&
+            index.phonemes.slice(index.words[w].start,index.words[w].end) === heard);
+          const wi = nearby.includes(hintWord) ? hintWord : nearby.length === 1 ? nearby[0] : -1;
+          if (wi >= 0 && previewWord !== wi) {
+            previewWord = wi;
+            const word = ref(wi);
+            return { type:"position", v:EVENT_SCHEMA_VERSION, timeMs:(ph.end+1)*frameMs!, referenceVersion:index.version,
+              expected:null, state:"ambiguous", observed:[{word, span:{start:word,end:word}, confidence:Math.min(...phones.map(p=>p.conf)),cost:0,per:0}] };
+          }
+        }
+        continue;
+      }
       const at = matches[0], wi = index.wordAt(at);
-      if (recovery ? wi < recovery.from || wi > recovery.to : Math.abs(wi-hintWord)>95) continue;
+      const near = hintWord >= 0 && Math.abs(wi-hintWord) <= 95;
+      if (recovery && (wi < recovery.from || wi > recovery.to)) continue;
+      // Outside the page hint, require a longer globally unique phrase.
+      if (!recovery && !near && phones.length < 8) continue;
+      if (phones.length < 6 && (phones.some(p => p.conf < 0.8) || index.words[wi].end !== at+heard.length)) continue;
       if (index.words[wi].start !== at || at + heard.length < index.words[wi].end) continue;
       const a = fitAt(at, heard);
       if (!a || a.start !== at || a.cost !== 0) continue;
       const m: Match = { offset: at, length: a.end - at, per: 0, cost: 0, votes: 0, path: a.path };
       const candidate = toCandidate(m, Math.min(...phones.map(p => p.conf)));
+      candidate.cost = 0;
+      // Every word behind the live edge is covered by this exact contiguous match.
+      if (!everLocked) candidate.verifiedWords = index.words.slice(wi,wordOf(candidate.word))
+        .filter(w => w.end > w.start).map(({surah,ayah,word}) => ({surah,ayah,word}));
       const event: PositionEvent = { type: "position", v: EVENT_SCHEMA_VERSION, timeMs: (ph.end+1)*frameMs!,
         referenceVersion: index.version, expected: candidate.word, observed: [candidate], state: "locked" };
       lastFrame = Math.max(lastFrame, ph.end + 1);
@@ -2614,7 +2658,8 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
         if (local) return [...events, ...follow({ ...evidence, phonemes: phs.slice(i), posteriors: undefined })];
       }
       const hintedLock = tryHint(phs[i]);
-      if (hintedLock) {
+      if (hintedLock?.state === "ambiguous") events.push(hintedLock);
+      else if (hintedLock) {
         cell = [];
         return [...events, hintedLock, ...follow({ ...evidence, phonemes: phs.slice(i+1), posteriors: undefined })];
       }

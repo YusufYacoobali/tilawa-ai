@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2-tilawah.4
+
+Both v2 model tiers automatically assess word-internal short vowels in strict Hafs sessions. Each site has an acoustic interval and its own correction history. The SDK reports checker capabilities separately from the model manifest. Exact opening words can be backfilled on acquisition. Shared phrases keep their provisional status. Detailed local evidence export is optional.
+
 ## 2.0.2-tilawah.3
 
 Strict anchored tracking, context-assisted acquisition, on-device stage timings and opt-in short-vowel diagnostics. Short-vowel grading awaits independent validation.

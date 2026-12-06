@@ -164,10 +164,17 @@ export function scorePronunciation(input: PronunciationInput, stage: Stage = "pr
     const absenceSupported = !!heard || (width===1 && !edge && exact &&
       main[0]>=3 && (!availableTiming || fine[0]>=6) && peak[expectedIndex]<0.22);
     const candidate=absenceSupported && !agreement && signal && fused[heardIndex]>=1.3 && votes>=Math.min(2,availableHeads.length) && lead>=0.8;
+    // Two heads can sharply distinguish *which* vowel was voiced while the
+    // intermediate layer still favours the legal form. Require a localized main
+    // vowel spike and separation from both other voiced alternatives on both heads.
+    const identityLead = (head: number[]) => head[heardIndex] -
+      Math.max(...[1,2,3].filter(i=>i!==heardIndex).map(i=>head[i]));
+    const voicedConsensus = stage === "presence" && !!expected && !!heard &&
+      peak[heardIndex]>=0.7 && identityLead(main)>=3 && identityLead(fine)>=4 && lead>=1;
     const reliable=signal && (agreement ? coherentAgreement && peak[heardIndex]>=0.6 && lead>=1 :
-      candidate && !!expected && !!heard && presence && strong>=2 && lead>=2.2 &&
+      (candidate || voicedConsensus) && !!expected && !!heard && presence && strong>=2 && (lead>=2.2 || voicedConsensus) &&
       (main[heardIndex]>=2 || (mid[heardIndex]>=3 && fine[heardIndex]>=6 && main[heardIndex]>=-1)));
-    const result=coherentAgreement && signal?"agreement":candidate?"candidate":"abstain";
+    const result=coherentAgreement && signal?"agreement":candidate || reliable && !agreement?"candidate":"abstain";
     const reasons:string[]=[];
     if (!located) reasons.push("word localization");
     if (!clean) reasons.push("low signal");

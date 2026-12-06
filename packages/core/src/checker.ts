@@ -2681,9 +2681,22 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     fromLock = false;
   };
 
+  let returningFromDeviation = false;
   const track = (events: EngineEvent[], out: CheckerEvent[]): number | null => {
     let next: number | null = null;
     for (const e of events) {
+      if (e.type === "checker" && e.subtype === "passage_deviation" && e.state === "confirmed") {
+        // Acoustic frames on opposite sides of a departure are not adjacent.
+        // Close inconclusive local judgements, retaining all settled history.
+        sealAll(out);
+        clearLedger();
+        anchor = null;
+        obs = [];
+        steps = [];
+        furthest = -1;
+        trackerLocked = false;
+        returningFromDeviation = true;
+      }
       if (e.type !== "position") continue;
       const p = e as PositionEvent;
       if (p.hifdh) {
@@ -2696,7 +2709,12 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
           passage = { from: start, to: end };
           declared = true;
           next = start;
-        } else if (anchor === null) next = Math.max(passage.from, wordIndex(p.observed[0].span.start));
+        } else if (anchor === null) {
+          // The recovery lock already consumed its prefix while judgement was
+          // suspended. Start fresh at its live edge rather than accusing those words.
+          next = returningFromDeviation ? end : Math.max(passage.from, wordIndex(p.observed[0].span.start));
+        }
+        returningFromDeviation = false;
         continue;
       }
       // The continuation picked a copy. Held slots are judged against that member, not sealed here.
@@ -2851,7 +2869,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         evaluate(out, false);
         measureDurations();
       }
-      if (frames && obs.length) {
+      if (returningFromDeviation && frames) {
+        frames.dropBefore(frames.endFrame);
+        if (heads.hasAny) heads.dropBefore(frames.endFrame);
+      } else if (frames && obs.length) {
         const floor = ledgerFloor();
         frames.dropBefore(floor === null ? obs[0].start : Math.min(obs[0].start, floor));
         if (heads.hasAny) heads.dropBefore(floor === null ? obs[0].start : Math.min(obs[0].start, floor));

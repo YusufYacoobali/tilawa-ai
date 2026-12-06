@@ -24,9 +24,10 @@ import type { LoadedModel } from "./model.js";
 export interface SessionPolicy {
   /** A visible word suggests a search neighbourhood. It never declares intent. */
   hint?: WordRef;
+  /** Observes local scores already computed by normal v2 sessions. */
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Local developer instrumentation. Durations use a monotonic wall clock. */
-  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "onnx" | "features" | "decode"; ms: number }) => void;
+  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "harakah" | "onnx" | "features" | "decode"; ms: number }) => void;
   /** Decision 5: a self-correction (or a recovered skip) goes `suspected` then `resolved`; count it as a mistake? Default false. */
   countSelfCorrections?: boolean;
   /** When a suspected wrong or added word is confirmed. Default 2.5 s after it. */
@@ -138,6 +139,7 @@ export function createEngine(options: EngineOptions): Engine {
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
     const checkerOptions = {
       strict: true, harakah,
+      ...(policy.onTiming && {onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
       onVowelEvidence: policy.onVowelEvidence,
       phrases,
       policy: {

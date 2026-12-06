@@ -106,6 +106,7 @@ export interface CheckerV2Options {
 export interface CheckerOptions {
   strict?: boolean;
   harakah?: boolean;
+  onHarakahTiming?: (ms: number) => void;
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Tilawa-v2 features; see {@link CheckerV2Options}. */
   v2?: CheckerV2Options;
@@ -2576,6 +2577,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       right.delete(candidate.word);
     }
     if (trackerLocked && vowelFrames?.completeInventory && judged) {
+      const started = options.onHarakahTiming ? performance.now() : 0;
       for (const v of judged.visits) {
         if (v.word > cursor || v.obsFrom < 0 || issues.has(v.word)) continue;
         const phones = obs.slice(v.obsFrom, v.obsTo);
@@ -2598,6 +2600,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
           out.push(...pronunciation.assess(sample,complete,occurrence,nowMs));
         }
       }
+      options.onHarakahTiming?.(performance.now()-started);
     }
     // Only the support-path addition is removed. Keep the wrong word's decision evidence and report the
     // combined heard span, so absorbing a tail cannot promote an uncertain wrong word into a warning.
@@ -2662,7 +2665,8 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       const o: Open = { id: `${words[wi].surah}:${words[wi].ayah}:${words[wi].word}#${++seq}`, issue, sinceMs: nowMs, ...(occurrencesOn ? { occurrence } : {}) };
       const stray = strayWords.get(wi);
       if (issue.cls === "omitted_word" && issue.last === wi && stray && stray.pass === occurrence &&
-          nowMs >= stray.endMs && nowMs-stray.endMs <= 3500) o.replacement = stray.text;
+          judged?.visits.some(v => v.word === nextWord(wi) && v.obsFrom > 0 &&
+            (obs[v.obsFrom-1].end+1)*frameMs === stray.endMs)) o.replacement = stray.text;
       open.set(wi, o);
       out.push(event(o, "suspected"));
     }

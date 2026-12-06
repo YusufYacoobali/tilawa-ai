@@ -278,6 +278,7 @@ export function vowelDecisions() {
     { interval: [number, number]; event: CheckerEvent }
   >();
   const latest = new Map<string, CheckerEvent>();
+  const retired = new Map<string, number>();
   let serial = 0;
   function assess(
     sample: VowelEvidence,
@@ -287,6 +288,7 @@ export function vowelDecisions() {
   ): CheckerEvent[] {
     const { word, site, expected, heard, intervalMs } = sample;
     const key = [word.surah, word.ayah, word.word, site].join("/");
+    if (intervalMs[0] < (retired.get(key) ?? -1)) return [];
     const previous = sites.get(key);
     const same =
       previous &&
@@ -307,7 +309,9 @@ export function vowelDecisions() {
       (!same || previous.event.state === "suspected") &&
       intervalMs[1] >= previous.interval[1]
     ) {
-      change(previous.event, "resolved");
+      change(previous.event, same ? "uncertain" : "resolved");
+      retired.set(key, previous.interval[1]);
+      if (retired.size > 256) retired.delete(retired.keys().next().value!);
       sites.delete(key);
     }
     if (sample.result !== "candidate") return out;

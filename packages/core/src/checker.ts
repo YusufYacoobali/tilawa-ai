@@ -3021,6 +3021,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         frames.dropBefore(floor === null ? obs[0].start : Math.min(obs[0].start, floor));
         if (heads.hasAny) heads.dropBefore(floor === null ? obs[0].start : Math.min(obs[0].start, floor));
       }
+      if (!obs.length && heads.hasAny && vowelFrames) heads.dropBefore(vowelFrames.endFrame-512);
       return out;
     },
     end(events = []) {

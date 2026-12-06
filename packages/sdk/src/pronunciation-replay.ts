@@ -151,6 +151,12 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
   return {
     append(pcm: Float32Array, rate: number) {
       if (closed) return;
+      if (!Number.isFinite(rate) || rate < 8000 || rate > 192000) {
+        closed = true;
+        clear();
+        ring.clear();
+        return;
+      }
       if (ring.rate && rate !== ring.rate) clear();
       ring.append(pcm, rate);
     },
@@ -220,7 +226,14 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
         }
         active = start(job, pcm);
       }
-      const events = await active();
+      let events: CheckerEvent[] | null;
+      try {
+        events = await active();
+      } catch {
+        // An optional replay failure must not terminate the primary listener.
+        clear();
+        return [];
+      }
       if (current !== job) return [];
       if (events !== null) clear();
       return events ?? [];

@@ -1,3 +1,5 @@
+import { referenceWord } from "./hifdh.js";
+import { assessHarakah, type VowelEvidence } from "./checker-harakah.js";
 import { align as editPath } from "./align.js";
 import { EVENT_SCHEMA_VERSION } from "./events.js";
 import type { CheckerEvent, CheckerState, EngineEvent, MemorizationErrorClass, PositionEvent, WordRef } from "./events.js";
@@ -103,6 +105,7 @@ export interface CheckerV2Options {
 
 export interface CheckerOptions {
   strict?: boolean;
+  onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Tilawa-v2 features; see {@link CheckerV2Options}. */
   v2?: CheckerV2Options;
   /** Auxiliary listener evidence may veto only posterior-certified seam spellings. */
@@ -405,7 +408,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     while (k > 0 && words[k].end === words[k].start) k--;
     return k;
   };
-  const wordIndex = (r: WordRef) => words.findIndex((w) => w.surah === r.surah && w.ayah === r.ayah && w.word === r.word);
+  const wordIndex = (r: WordRef) => referenceWord(index, r);
   const toRef = (i: number): WordRef => ({ surah: words[i].surah, ayah: words[i].ayah, word: words[i].word });
   /**
    * Free recitation latches onto the tracker's first lock as if it were declared, growing it as the reciter goes on,
@@ -1117,6 +1120,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     if (ayahFinished(ayah) && ayah > settled) settled = ayah;
   };
 
+  let lastVowelFrame = -1;
   const setWindow = () => {
     const a = ayahOf[anchor!];
     lo = words[ayahFirst[Math.max(0, a - 1)]].start;
@@ -2533,6 +2537,17 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     }
     if (!judged && !issues.size) return;
     if (judged) steps = judged.steps;
+    if (options.onVowelEvidence && trackerLocked && frames && judged && index.boundary) {
+      for (const v of judged.visits) {
+        const phones = obs.slice(v.obsFrom, v.obsTo);
+        if (v.word >= cursor || v.obsFrom < 0 || !phones.length || phones[0].start <= lastVowelFrame || phones.some(p=>p.junk)) continue;
+        lastVowelFrame = phones[0].start;
+        const w = words[v.word];
+        const connected = ref.slice(w.start, w.end);
+        for (const sample of assessHarakah({ word: toRef(v.word), connected, legal: index.wordForms?.[v.word] ?? [connected],
+          phones, ids: tokenId, frames, heads, frameMs })) options.onVowelEvidence(sample);
+      }
+    }
     const head = judged?.head ?? cursor;
     const reached = judged?.furthest ?? cursor;
     const right = judged?.right ?? new Set<number>();
@@ -2605,11 +2620,13 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       // the passage end so earlier audio can still resolve the suspicion.
       const followed = issue.pairOnset || onset(steps, issue);
       const past = head !== issue.word || (issue.pairOnset === true && final);
+      const strongContinuation = options.strict && judged && trackerLocked && supported(issue) === true &&
+        heardSure(issue) && readOnPast(o, judged.visits) && right.has(issue.last + 1) && right.has(issue.last + 2);
       const due = omission
-        ? final || ayahOf[reached] >= ayahOf[issue.last] + 2
+        ? strongContinuation || final || ayahOf[reached] >= ayahOf[issue.last] + 2
         : past &&
           followed &&
-          (confirm.after === "next-word" || nowMs - o.sinceMs >= confirm.ms || (final && declared && (!latched || (policy.finaliseFree ?? true)) && [...right].some((wi) => wi > issue.last)));
+          (strongContinuation || confirm.after === "next-word" || nowMs - o.sinceMs >= confirm.ms || (final && declared && (!latched || (policy.finaliseFree ?? true)) && [...right].some((wi) => wi > issue.last)));
       // A slot the two copies disagree on stays open until the continuation picks a copy.
       if (heldSlot(issue.word)) continue;
       if (due) decide(o, out);
@@ -2793,7 +2810,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     } else if (anchor === null && next !== null) {
       if (occurrencesOn) newOccurrencePass(next);
       anchor = next;
-      const end = events.filter((e): e is PositionEvent => e.type === "position").at(-1)!.observed[0].word;
+      const end = events.filter((e): e is PositionEvent => e.type === "position" && !!e.observed[0]).at(-1)!.observed[0].word;
       const endWord = wordIndex(end);
       const span = words[endWord].end - words[next].start;
       lead = Math.max(0, obs.length - span - 4);

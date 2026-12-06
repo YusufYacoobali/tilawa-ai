@@ -108,6 +108,10 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
       if (latest) out.push(position(latest, false));
       return out;
     },
+    get atSurahSeam() {
+      const following = next();
+      return cursor >= 0 && !!following && following.surah === words[cursor].surah + 1 && following.surah !== 9;
+    },
     get suspended() { return !!pending; },
   };
 }

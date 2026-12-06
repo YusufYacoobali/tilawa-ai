@@ -1,4 +1,4 @@
-import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, createChecker, createTracker, trackerInput } from "@tilawa/core";
+import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, boundaryBasmala, createChecker, createTracker, trackerInput } from "@tilawa/core";
 import type {
   CapabilityEvent,
   CheckerRefinements,
@@ -11,6 +11,7 @@ import type {
   ReferenceIndex,
   TrackerRefinements,
   WordRef,
+  VowelEvidence,
 } from "@tilawa/core";
 import { Resampler } from "./audio.js";
 import { capabilities } from "./capabilities.js";
@@ -23,8 +24,9 @@ import type { LoadedModel } from "./model.js";
 export interface SessionPolicy {
   /** A visible word suggests a search neighbourhood. It never declares intent. */
   hint?: WordRef;
+  onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Local developer instrumentation. Durations use a monotonic wall clock. */
-  onTiming?: (sample: { stage: "listener" | "tracker" | "checker"; ms: number }) => void;
+  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "onnx" | "features" | "decode"; ms: number }) => void;
   /** Decision 5: a self-correction (or a recovered skip) goes `suspected` then `resolved`; count it as a mistake? Default false. */
   countSelfCorrections?: boolean;
   /** When a suspected wrong or added word is confirmed. Default 2.5 s after it. */
@@ -126,6 +128,7 @@ export function createEngine(options: EngineOptions): Engine {
     const trackerOptions = { mode: "free" as const, phrases, acquireMs: TRACKER_ACQUIRE_MS,
       hint, refinements: policy.refinements };
     const sequence = createHifdhSequence(index, passage);
+    const basmala = boundaryBasmala(index);
     const passageIssues = new Map<string, CheckerEvent>();
     const sequenceEvents = (events: EngineEvent[]) => events.flatMap((event) =>
       event.type === "position" ? sequence.push(event) : [event]);
@@ -133,6 +136,7 @@ export function createEngine(options: EngineOptions): Engine {
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
     const checkerOptions = {
       strict: true,
+      onVowelEvidence: policy.onVowelEvidence,
       phrases,
       policy: {
         countResolved: policy.countSelfCorrections ?? false, confirm: policy.confirm, minConfidence: policy.minConfidence, refinements: policy.refinements,
@@ -140,7 +144,7 @@ export function createEngine(options: EngineOptions): Engine {
       ...(passage && { passage }),
     };
     const checker = createChecker(index, checkerOptions);
-    const listener = createListener(model, { posteriors: true, ...options.listener });
+    const listener = createListener(model, { posteriors: true, ...options.listener, onTiming: policy.onTiming, ...(policy.onVowelEvidence && { topK: index.tokens.size + 1 }) });
     const wordIndex = recordLegacyGaps ? new Map(index.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i])) : undefined;
     const locks: { wi: number; timeMs: number }[] = [];
     const noteLocks = (events: EngineEvent[]) => {
@@ -174,7 +178,7 @@ export function createEngine(options: EngineOptions): Engine {
     const recorded: PhonemeEvidence[] = [];
     const auxiliaryMistakes: CheckerEvent[] = [];
     const cells = evidenceGrid(policy.evidenceMs ?? model.manifest.frameMs);
-    const feed = (ready: PhonemeEvidence[]) => ready.flatMap(step);
+    const feed = (ready: PhonemeEvidence[]) => ready.flatMap(cell => basmala.push(cell, sequence.atSurahSeam).flatMap(step));
     const step = (e: PhonemeEvidence) => {
       if (options.recordEvidence || model.insertionTeacher) recorded.push(e);
       // Posteriors feed the checker's local-window check only; the tracker runs on the decode.
@@ -189,9 +193,10 @@ export function createEngine(options: EngineOptions): Engine {
       return emit([...out, ...checked]);
     };
     const finish = () => {
+      const tail = basmala.flush().flatMap(step);
       const out = sequenceEvents(tracker.end());
       if (recordLegacyGaps) noteLocks(out);
-      return emit([...out, ...checker.end(out), ...sequence.end()]);
+      return [...tail, ...emit([...out, ...checker.end(out), ...sequence.end()])];
     };
     /** Audio calls run one at a time even when the caller doesn't await them (an AudioWorklet callback won't). */
     const serial = <T>(f: () => Promise<T>) => {

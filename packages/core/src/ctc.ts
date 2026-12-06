@@ -27,6 +27,8 @@ export class PosteriorFrames {
    */
   constructor(private readonly size: number, private readonly boundaryId?: number) {}
 
+  get completeInventory() { return this.k === this.size + 1; }
+
   get startFrame() {
     return this.start;
   }

@@ -47,8 +47,8 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
     }
     const start = referenceWord(index, c.span.start), end = referenceWord(index, c.word);
     if (start < 0 || end < start) return [position(p, false)];
-    if (anchor < 0 && (first < 0 || (start >= first && start <= first + 3 && end <= limit))) {
-      anchor = first < 0 ? start : first;
+    if (anchor < 0 && (first < 0 || (start >= first && end <= limit))) {
+      anchor = start;
       cursor = end;
       state = "following";
       return [position(p, true)];

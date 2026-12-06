@@ -52,7 +52,7 @@ export function assessHarakah(input: Input): VowelEvidence[] {
     }
     const rank = vowels.map((_,i)=>i).sort((x,y)=>scores[x]-scores[y]);
     const h = rank[0], heardVowel = vowels[h];
-    if (!Number.isFinite(scores[rank[1]])) continue;
+    if (!Number.isFinite(scores[h])) continue;
     const legalIds = vowels.map((v,i)=> legal.includes(connected.slice(0,left+1)+v+connected.slice(next)) || v===expected ? i : -1).filter(i=>i>=0);
     const margin = Math.min(...legalIds.map(i=>scores[i])) - scores[h];
     const earlyMargin = early[h] == null || legalIds.some(i=>early[i]==null) ? null :

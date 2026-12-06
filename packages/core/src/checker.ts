@@ -1126,7 +1126,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     lo = words[ayahFirst[Math.max(0, a - 1)]].start;
     const f = ayahOf[Math.max(anchor!, furthest)];
     hi = words[ayahLast[Math.min(ayahLast.length - 1, f + AHEAD_AYAHS)]].end;
-    if (options.strict && cursor >= 0) {
+    if (options.strict && index.boundary && cursor >= 0) {
       const last = Math.min(words.length - 1, Math.max(anchor!, cursor) + 5);
       hi = Math.min(hi, words[last].end);
     }
@@ -2802,7 +2802,7 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
 
   /** Start aligning: from the declared passage, or where the tracker locked. */
   const anchorOn = (next: number | null, events: EngineEvent[]) => {
-    if (anchor === null && next === null && declared && obs.length) {
+    if (anchor === null && next === null && declared && obs.length && (!options.strict || trackerLocked)) {
       anchor = passage!.from;
       lead = obs.length;
       fromLock = false;

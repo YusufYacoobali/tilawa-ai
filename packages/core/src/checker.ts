@@ -107,6 +107,9 @@ export interface CheckerV2Options {
 export interface CheckerOptions {
   strict?: boolean;
   harakah?: boolean;
+  /** A secondary listener may corroborate a live site, never move its word address. */
+  onPronunciationAttempt?: (s:VowelEvidence, occurrence:number, eligible:boolean,
+    decide:(corroborated:VowelEvidence)=>CheckerEvent[])=>void;
   onHarakahTiming?: (ms: number) => void;
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Tilawa-v2 features; see {@link CheckerV2Options}. */
@@ -2550,9 +2553,17 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
           options.onVowelEvidence?.(sample);
           // An incompletely heard lexical replacement can still be assessed. Publish
           // a separate warning only when its own acoustic word identity is supported.
-          if (!complete && (!sample.localized || issues.has(v.word))) continue;
+          const recognizable = complete || !!sample.localized && !issues.has(v.word);
+          const mature = complete || closed && v.covered>=connected.length-1;
+          const pass=occurrence;
+          options.onPronunciationAttempt?.(sample,pass,recognizable && mature,second=>{
+            if (!trackerLocked || pass!==occurrence) return [];
+            options.onVowelEvidence?.(second);
+            return pronunciation.assess(second,true,pass,nowMs);
+          });
+          if (!recognizable) continue;
           if (!sample.heard && sample.result === "candidate" && !closed) continue;
-          out.push(...pronunciation.assess(sample,complete || (closed && v.covered >= connected.length-1),occurrence,nowMs));
+          out.push(...pronunciation.assess(sample,mature,occurrence,nowMs));
         }
       }
       options.onHarakahTiming?.(performance.now()-started);

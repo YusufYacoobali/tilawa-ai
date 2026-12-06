@@ -141,7 +141,7 @@ export interface CheckerEvent {
   errorClass: ErrorClass;
   subtype?: "declared_opening" | "passage_deviation" | "vowel_substitution" | "vowel_omission" | "vowel_insertion";
   vowelSite?: number;
-  pronunciationSource?: "whole_word_ctc";
+  pronunciationSource?: "whole_word_ctc" | "local_replay";
   /** Natural log-likelihood advantage, not a correctness percentage. */
   decisionMargin?: number;
   heardAt?: WordRef;

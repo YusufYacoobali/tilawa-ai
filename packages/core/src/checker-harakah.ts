@@ -25,7 +25,7 @@ export interface VowelEvidence {
   reliable?: boolean;
   reasons?: string[];
   coverage?: "supported" | "incorrect" | "uncertain" | "insufficient_audio" | "unsupported_context" | "alignment_failed";
-  provenance?: "whole_word_ctc";
+  provenance?: "whole_word_ctc" | "local_replay";
   wordIntervalMs?: [number, number];
   hypotheses?: number;
   intermediateScores?: number[];

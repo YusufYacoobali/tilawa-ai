@@ -2531,14 +2531,14 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     for (let wi = wordOf(c.span.start); wi >= 0 && wi <= wordOf(c.word); wi = spokenStep(wi, 1)) contest.lit.add(wi);
   }
 
+  const hintWord = options.hint ? wordAt(options.hint) : -1;
+  let hinted: DecodedPhoneme[] = [];
+  let lastHintCell = -1;
   return {
     push: pushPhonemes,
     end: endTake,
   };
 
-  const hintWord = options.hint ? wordAt(options.hint) : -1;
-  let hinted: DecodedPhoneme[] = [];
-  let lastHintCell = -1;
   function tryHint(ph: DecodedPhoneme): PositionEvent | null {
     if (hintWord < 0 || everLocked) return null;
     hinted.push(ph);
@@ -2556,7 +2556,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
       const matches = offsets.filter(o => index.phonemes.startsWith(heard, o));
       if (matches.length !== 1) continue;
       const at = matches[0], wi = index.wordAt(at);
-      if (wordsAtDistance(wi) > 95 || index.words[wi].start !== at || at + heard.length < index.words[wi].end) continue;
+      if (Math.abs(wi - hintWord) > 95 || index.words[wi].start !== at || at + heard.length < index.words[wi].end) continue;
       const a = fitAt(at, heard);
       if (!a || a.start !== at || a.cost !== 0) continue;
       const m: Match = { offset: at, length: a.end - at, per: 0, cost: 0, votes: 0, path: a.path };
@@ -2572,7 +2572,6 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     }
     return null;
   }
-  function wordsAtDistance(wi: number) { return Math.abs(wi - hintWord); }
 
   function pushPhonemes(evidence: PhonemeEvidence): EngineEvent[] {
     if (boundaryToken) {

@@ -30,7 +30,7 @@ export interface SessionPolicy {
   /** Observes local scores already computed by normal v2 sessions. */
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Local developer instrumentation. Durations use a monotonic wall clock. */
-  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "harakah" | "onnx" | "features" | "decode" | "replay"; ms: number }) => void;
+  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "harakah" | "onnx" | "features" | "decode" | "replay" | "pronunciationWord"; ms: number }) => void;
   /** Decision 5: a self-correction (or a recovered skip) goes `suspected` then `resolved`; count it as a mistake? Default false. */
   countSelfCorrections?: boolean;
   /** When a suspected wrong or added word is confirmed. Default 2.5 s after it. */
@@ -146,7 +146,7 @@ export function createEngine(options: EngineOptions): Engine {
     const checkerOptions = {
       onPronunciationAttempt: replay?.observe,
       strict: true, harakah,
-      ...(policy.onTiming && {onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
+      ...(policy.onTiming && {onPronunciationWordTiming:(ms:number)=>policy.onTiming!({stage:"pronunciationWord",ms}),onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
       onVowelEvidence: policy.onVowelEvidence,
       phrases,
       policy: {

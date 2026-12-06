@@ -110,6 +110,7 @@ export interface CheckerOptions {
   /** A secondary listener may corroborate a live site, never move its word address. */
   onPronunciationAttempt?: (s:VowelEvidence, occurrence:number, eligible:boolean,
     decide:(corroborated:VowelEvidence)=>CheckerEvent[])=>void;
+  onPronunciationWordTiming?: (ms:number)=>void;
   onHarakahTiming?: (ms: number) => void;
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Tilawa-v2 features; see {@link CheckerV2Options}. */
@@ -2548,8 +2549,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         if (recent.includes(signature)) continue;
         visitsScored.set(key,[...recent.slice(-3),signature]);
         if (visitsScored.size > 128) visitsScored.delete(visitsScored.keys().next().value!);
-        for (const sample of assessHarakah({ word: toRef(v.word), connected, legal,
-          context, phones, ids: tokenId, frames: vowelFrames, heads, frameMs })) {
+        const beforeWord=options.onPronunciationWordTiming?performance.now():0;
+        const assessed=assessHarakah({word:toRef(v.word),connected,legal,context,phones,ids:tokenId,frames:vowelFrames,heads,frameMs});
+        options.onPronunciationWordTiming?.(performance.now()-beforeWord);
+        for (const sample of assessed) {
           options.onVowelEvidence?.(sample);
           // An incompletely heard lexical replacement can still be assessed. Publish
           // a separate warning only when its own acoustic word identity is supported.

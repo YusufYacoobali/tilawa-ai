@@ -24,7 +24,13 @@ export interface VowelEvidence {
   flankConfidence?: number;
   reliable?: boolean;
   reasons?: string[];
-  coverage?: "supported" | "incorrect" | "uncertain" | "insufficient_audio" | "unsupported_context" | "alignment_failed";
+  coverage?:
+    | "supported"
+    | "incorrect"
+    | "uncertain"
+    | "insufficient_audio"
+    | "unsupported_context"
+    | "alignment_failed";
   provenance?: "whole_word_ctc" | "local_replay";
   wordIntervalMs?: [number, number];
   hypotheses?: number;
@@ -89,7 +95,10 @@ export function vowelDecisions() {
       (!same || previous.event.state === "suspected") &&
       intervalMs[1] >= previous.interval[1]
     ) {
-      change(previous.event, same ? "uncertain" : "resolved");
+      change(
+        previous.event,
+        previous.event.state === "suspected" ? "uncertain" : "resolved",
+      );
       retired.set(key, previous.interval[1]);
       if (retired.size > 256) retired.delete(retired.keys().next().value!);
       sites.delete(key);
@@ -134,7 +143,16 @@ export function vowelDecisions() {
         "suspected",
       );
     }
-    if (complete && sample.reliable) event = change(event, "confirmed");
+    if (complete && sample.reliable)
+      event = change(
+        {
+          ...event,
+          pronunciationSource: sample.provenance,
+          decisionMargin: sample.margin,
+          confidence: sample.flankConfidence ?? event.confidence,
+        },
+        "confirmed",
+      );
     sites.set(key, { interval: intervalMs, event });
     return out;
   }

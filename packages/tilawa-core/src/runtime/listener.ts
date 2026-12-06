@@ -6,6 +6,7 @@ import type { LoadedModel, Tensor } from "./model.js";
 import { SnrEstimator } from "./snr.js";
 
 export interface ListenerOptions {
+  onTiming?: (s: { stage: "onnx" | "features" | "decode"; ms: number }) => void;
   /** Attach per-frame top-k posteriors to each chunk: the checker's local-window check reads them. Default false; sessions turn it on. */
   posteriors?: boolean;
   topK?: number;
@@ -123,7 +124,10 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
   async function step(window: Float32Array[], keep: number) {
     const x = new Float32Array(m.window * m.fbank.mels);
     window.forEach((f, i) => x.set(f, i * m.fbank.mels));
+    const before = options.onTiming ? performance.now() : 0;
     const out = await model.backend.run({ x: { type: "float32", data: x, dims: [1, m.window, m.fbank.mels] }, ...states });
+    const returned = options.onTiming ? performance.now() : 0;
+    options.onTiming?.({stage:"onnx", ms:returned-before});
     states = Object.fromEntries(m.states.map((s) => [s.name, out[`new_${s.name}`]]));
     const lp = out.log_probs.data as Float32Array;
     const n = Math.min(keep, lp.length / vocab);
@@ -147,6 +151,7 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
       if (id !== prev) carried = false;
       prev = id;
     }
+    options.onTiming?.({stage:"decode", ms:performance.now()-returned});
     outFrames += n;
     // A run still open at the window's end goes out with it: continuing it in the next window can't change the token.
     if (open) {
@@ -204,7 +209,9 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
         if (!resampler || resampler.from !== sampleRate) resampler = new Resampler(sampleRate, m.sampleRate);
         samples = resampler.push(samples);
       }
+      const t = options.onTiming ? performance.now() : 0;
       const f = fbank.push(samples);
+      options.onTiming?.({stage:"features", ms:performance.now()-t});
       fbankFrames += f.length;
       feats.push(...f);
       if (wantHeads && (multi || outFrames === 0)) for (const x of f) snrFrames.push(snr.push(x));

@@ -414,7 +414,12 @@ class RecitationView {
     delete this.ayah.dataset.word;
     $("notes").replaceChildren();
     $("notes-wrap").hidden = true;
-    $("place").textContent = passage ? `${this.surahName(passage.surah)} ${passage.surah}:${passage.fromAyah}–${passage.toAyah}` : t("Listening", "جارٍ الاستماع");
+    const place = $("place");
+    if (!passage) place.textContent = t("Listening", "جارٍ الاستماع");
+    else if ("from" in passage) {
+      const { from, to } = passage;
+      place.textContent = `${this.surahName(from.surah)} ${from.surah}:${from.ayah}:${from.word}–${to.surah}:${to.ayah}:${to.word}`;
+    } else place.textContent = `${this.surahName(passage.surah)} ${passage.surah}:${passage.fromAyah}–${passage.toAyah}`;
     $("hint").textContent = passage ? t("Begin the passage when you're ready.", "ابدأ المقطع متى شئت.") : t("Recite a few words. Tilawa will find your place.", "اقرأ بضع كلمات، وسيعرف تلاوة موضعك.");
     $("hint").hidden = false;
     $("live-title").textContent = t("Listening", "جارٍ الاستماع");

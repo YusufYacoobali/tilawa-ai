@@ -1,13 +1,10 @@
 # Tilawa
 
-> [!IMPORTANT]
-> **2.0 is out.** It ships the Tilawa v2 engine and models (68 MB `full`, 25 MB `lite`), which follow the reciter word by word and catch memorization mistakes as you recite: wrong, missed and extra words, and skipped passages. On 388 held-out learner clips, 91.9% of `full`'s warnings were real mistakes and it caught 81.4% of them (`lite`: 93.3% / 80.0%). The API and event schema are unchanged from 1.0.
->
-> It flags memorization mistakes only for now (no tajweed or pronunciation grading yet, and fast hadr or kids' voices aren't supported).
->
-> **Help us get to 1.0:** recite 2–5 minutes the way you normally do at [tilawa.dev/help](https://tilawa.dev/help/), or try it live at [tilawa.dev](https://tilawa.dev).
+This fork powers the Tilawah Android reader. Both Lite and Full run strict Hifdh on device. A session can start anywhere. After acquisition it keeps its original Quran sequence, reports a sustained unrelated continuation and listens for the reciter to return. The weights are the upstream v2 release. The accuracy and latency of this fork are reported separately. [Android measurements and limitations](https://github.com/YusufYacoobali/tarteel-comp/blob/main/docs/ANDROID-V3.md)
 
-Offline, streaming Quran recitation engine. It follows a reciter word by word and flags memorization mistakes (wrong, omitted and added words, and skipped passages) as they happen, entirely on-device: in the browser, Node, and (soon) React Native. Audio never leaves the device.
+For a reading session, call `startFreeRecitation({hint: {surah, ayah, word}})`. The hint prioritizes a location while the engine listens. Use `startMemorization({from, to})` for an exact word range. Both calls use the same anchored tracking. In a position event, `hifdh.anchor` identifies the beginning of the first reliable span, `hifdh.last` and `hifdh.next` track expected progress, and `hifdh.observed` carries acoustic context. Only accepted positions can reveal words. A `wrong_word` checker event with subtype `passage_deviation` can later resolve under the same ID.
+
+Opt-in `onVowelEvidence` collects local short-vowel likelihoods for research. The production capability list continues to cover wrong, omitted and added words and skipped passages. Independent learner recordings are needed to validate Harakah grading.
 
 `@tilawa/core` is TypeScript with no runtime dependencies. You install the ONNX Runtime for your platform as a peer dependency.
 

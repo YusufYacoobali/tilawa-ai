@@ -1,6 +1,7 @@
-import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createChecker, createTracker, trackerInput } from "../engine/index.js";
+import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, boundaryBasmala, createChecker, createTracker, trackerInput } from "../engine/index.js";
 import type {
   CapabilityEvent,
+  CheckerRefinements,
   CheckerEvent,
   CheckerPolicy,
   DecodedPhoneme,
@@ -8,7 +9,9 @@ import type {
   PhonemeEvidence,
   PhraseAsset,
   ReferenceIndex,
+  TrackerRefinements,
   WordRef,
+  VowelEvidence,
 } from "../engine/index.js";
 import { Resampler } from "./audio.js";
 import { capabilities } from "./capabilities.js";
@@ -19,6 +22,11 @@ import type { ListenerOptions } from "./listener.js";
 import type { LoadedModel } from "./model.js";
 
 export interface SessionPolicy {
+  /** A visible word suggests a search neighbourhood. It never declares intent. */
+  hint?: WordRef;
+  onVowelEvidence?: (sample: VowelEvidence) => void;
+  /** Local developer instrumentation. Durations use a monotonic wall clock. */
+  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "onnx" | "features" | "decode"; ms: number }) => void;
   /** Decision 5: a self-correction (or a recovered skip) goes `suspected` then `resolved`; count it as a mistake? Default false. */
   countSelfCorrections?: boolean;
   /** When a suspected wrong or added word is confirmed. Default 2.5 s after it. */
@@ -30,7 +38,23 @@ export interface SessionPolicy {
    * how the caller chunks audio or evidence. Default: one CTC frame (40 ms), so a cell is passed on as soon as it is decoded.
    */
   evidenceMs?: number;
+  /**
+   * Refinements of the 1.0.0-rc.1 engine's rules ({@link Refinements}): all on by default unless set `false`.
+   */
+  refinements?: Refinements;
 }
+
+/**
+ * Refinements of the 1.0.0-rc.1 engine's rules: how it follows a reciter and what it marks. All on by default (set
+ * `false` to turn off):
+ * - Tracker declared-start (memorization): `declaredStart`, `declaredLeadIn`, `declaredMove`, `noLostBeforeLock`,
+ *   `passageWindow`.
+ * - Tracker lock: `consonantConfirm`, `rivalHold`, `restartNoEntry`.
+ * - Checker: `omissionDue`.
+ *
+ * The checker's fields are {@link CheckerRefinements}'s, the tracker's {@link TrackerRefinements}'s.
+ */
+export interface Refinements extends CheckerRefinements, TrackerRefinements {}
 
 export type MemorizationPassage = { from: WordRef; to: WordRef } | {
   surah: number;
@@ -100,16 +124,27 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   function start(mode: Session["mode"], passage: Session["passage"], policy: SessionPolicy = {}): Session {
-    const trackerOptions = { mode, phrases, acquireMs: TRACKER_ACQUIRE_MS, ...(passage && { passage }) };
+    const sequence = createHifdhSequence(index, passage);
+    const hint = policy.hint ?? passage?.from;
+    const trackerOptions = { mode: "free" as const, phrases, acquireMs: TRACKER_ACQUIRE_MS,
+      hint, recoveryWindow: sequence.recoveryWindow, refinements: policy.refinements };
+    const basmala = boundaryBasmala(index);
+    const passageIssues = new Map<string, CheckerEvent>();
+    const sequenceEvents = (events: EngineEvent[]) => events.flatMap((event) =>
+      event.type === "position" ? sequence.push(event) : [event]);
     const tracker = createTracker(index, trackerOptions);
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
     const checkerOptions = {
+      strict: true,
+      onVowelEvidence: policy.onVowelEvidence,
       phrases,
-      policy: { countResolved: policy.countSelfCorrections ?? false, confirm: policy.confirm, minConfidence: policy.minConfidence },
+      policy: {
+        countResolved: policy.countSelfCorrections ?? false, confirm: policy.confirm, minConfidence: policy.minConfidence, refinements: policy.refinements,
+      },
       ...(passage && { passage }),
     };
     const checker = createChecker(index, checkerOptions);
-    const listener = createListener(model, { posteriors: true, ...options.listener });
+    const listener = createListener(model, { posteriors: true, ...options.listener, onTiming: policy.onTiming, ...(policy.onVowelEvidence && { topK: index.tokens.size + 1 }) });
     const wordIndex = recordLegacyGaps ? new Map(index.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i])) : undefined;
     const locks: { wi: number; timeMs: number }[] = [];
     const noteLocks = (events: EngineEvent[]) => {
@@ -134,24 +169,36 @@ export function createEngine(options: EngineOptions): Engine {
     const subscribers = new Set<(e: EngineEvent) => void>();
     let queue = Promise.resolve();
     const emit = (events: EngineEvent[]) => {
-      for (const e of events) for (const s of subscribers) s(e);
+      for (const e of events) {
+        if (e.type === "checker" && e.subtype === "passage_deviation") passageIssues.set(e.id, e);
+        for (const s of subscribers) s(e);
+      }
       return events;
     };
     const recorded: PhonemeEvidence[] = [];
     const auxiliaryMistakes: CheckerEvent[] = [];
     const cells = evidenceGrid(policy.evidenceMs ?? model.manifest.frameMs);
-    const feed = (ready: PhonemeEvidence[]) => ready.flatMap(step);
+    const feed = (ready: PhonemeEvidence[]) => ready.flatMap(cell => basmala.push(cell, sequence.atSurahSeam).flatMap(step));
     const step = (e: PhonemeEvidence) => {
       if (options.recordEvidence || model.insertionTeacher) recorded.push(e);
       // Posteriors feed the checker's local-window check only; the tracker runs on the decode.
-      const out = tracker.push(trackerInput(e));
+      const time = policy.onTiming;
+      const start = time ? performance.now() : 0;
+      const recovered = sequence.hear(e);
+      const out = [...recovered, ...sequenceEvents(tracker.push(trackerInput(e)))];
+      out.push(...sequence.inspect(e));
+      const tracked = time ? performance.now() : 0;
+      time?.({ stage: "tracker", ms: tracked - start });
       if (recordLegacyGaps) noteLocks(out);
-      return emit([...out, ...checker.push(e, out)]);
+      const checked = checker.push(sequence.suspended ? { ...e, phonemes: [] } : e, out);
+      time?.({ stage: "checker", ms: performance.now() - tracked });
+      return emit([...out, ...checked]);
     };
     const finish = () => {
-      const out = tracker.end();
-      noteLocks(out);
-      return emit([...out, ...checker.end(out)]);
+      const tail = basmala.flush().flatMap(step);
+      const out = sequenceEvents(tracker.end());
+      if (recordLegacyGaps) noteLocks(out);
+      return [...tail, ...emit([...out, ...checker.end(out), ...sequence.end()])];
     };
     /** Audio calls run one at a time even when the caller doesn't await them (an AudioWorklet callback won't). */
     const serial = <T>(f: () => Promise<T>) => {
@@ -171,7 +218,9 @@ export function createEngine(options: EngineOptions): Engine {
       pushAudio: (samples, sampleRate) =>
         serial(async () => {
           keepAudio(samples, sampleRate);
+          const start = policy.onTiming ? performance.now() : 0;
           const e = await listener.push(samples, sampleRate);
+          policy.onTiming?.({ stage: "listener", ms: performance.now() - start });
           if (e) cells.add(e);
           return feed(cells.ready(listener.decoded));
         }),
@@ -201,8 +250,12 @@ export function createEngine(options: EngineOptions): Engine {
               // Only newly certified seam additions are published at end().
               const reviewTracker = createTracker(index, trackerOptions);
               const review = createChecker(index, checkerOptions);
-              for (const e of insertionCells(enriched)) review.push(e, reviewTracker.push(trackerInput(e)));
-              review.end(reviewTracker.end());
+              const reviewSequence = createHifdhSequence(index, passage);
+              for (const e of insertionCells(enriched)) {
+                const events = reviewTracker.push(trackerInput(e)).flatMap(p => p.type === "position" ? reviewSequence.push(p) : [p]);
+                review.push(reviewSequence.suspended ? { ...e, phonemes: [] } : e, events);
+              }
+              review.end(reviewTracker.end().flatMap(p => p.type === "position" ? reviewSequence.push(p) : [p]));
               const known = new Set(checker.mistakes().filter(e => e.errorClass === "added_word")
                 .map(e => JSON.stringify(e.location)));
               const certificates = enriched.flatMap(e => e.phonemes.flatMap(p => p.seamInsertions ?? []));
@@ -220,10 +273,11 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       pushEvidence: (e) => {
         cells.add(e);
-        return feed(cells.ready(e.posteriors && e.posteriors.startFrame + e.posteriors.nFrames));
+        const decoded = e.posteriors && e.posteriors.startFrame + e.posteriors.nFrames;
+        return feed(cells.ready(decoded));
       },
       endEvidence: () => [...feed(cells.rest()), ...finish()],
-      mistakes: () => [...checker.mistakes(), ...auxiliaryMistakes],
+      mistakes: () => [...checker.mistakes(), ...[...passageIssues.values()].filter(e => e.state === "confirmed" || (e.state === "resolved" && policy.countSelfCorrections)), ...auxiliaryMistakes],
       evidence: () => options.recordEvidence ? recorded : [],
     };
   }

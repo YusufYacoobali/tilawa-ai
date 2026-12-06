@@ -31,6 +31,8 @@ export type {
   ErrorClass,
   MemorizationErrorClass,
   PositionCandidate,
+  HifdhPosition,
+  VowelEvidence,
   PositionEvent,
   PronunciationErrorClass,
   TrackerState,

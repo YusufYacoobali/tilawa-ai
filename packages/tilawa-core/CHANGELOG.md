@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2-tilawah.3
+
+Strict anchored tracking, context-assisted acquisition, on-device stage timings and opt-in short-vowel diagnostics. Short-vowel grading awaits independent validation.
+
 ## 2.0.2
 
 Engine re-vendored at `22ceb063`.

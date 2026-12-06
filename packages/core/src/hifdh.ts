@@ -1,6 +1,8 @@
 // The acoustic locator may identify what was spoken anywhere. Only this sequence
 // admits positions to the live checker, the bookmark and the reader.
 import type { CheckerEvent, EngineEvent, HifdhPosition, PositionEvent, WordRef } from "./events.js";
+import type { PhonemeEvidence, DecodedPhoneme } from "./evidence.js";
+import { alignSubstring, UNIT } from "./fuzzy.js";
 import type { ReferenceIndex } from "./reference.js";
 
 export function referenceWord(index: ReferenceIndex, key: WordRef): number {
@@ -23,6 +25,8 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
   let pending: { issue: CheckerEvent; last: number; confirmed: boolean } | null = null;
   let state: HifdhPosition["state"] = "acquiring";
   let latest: PositionEvent | undefined;
+  let advancedAt = 0, probedAt = 0;
+  const tail: DecodedPhoneme[] = [];
   const ref = (n: number): WordRef | null => {
     const w = words[n];
     return w ? { surah: w.surah, ayah: w.ayah, word: w.word } : null;
@@ -50,6 +54,7 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
     if (anchor < 0 && (first < 0 || (start >= first && end <= limit))) {
       anchor = start;
       cursor = end;
+      advancedAt = p.timeMs;
       state = "following";
       return [position(p, true)];
     }
@@ -72,6 +77,7 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
       }
       if (end < cursor) occurrence++;
       cursor = end;
+      advancedAt = p.timeMs;
       state = "following";
       return [...out, position(p, true)];
     }
@@ -107,6 +113,36 @@ export function createHifdhSequence(index: ReferenceIndex, declared?: { from: Wo
       if (pending && !pending.confirmed) out.push({ ...pending.issue, state: "uncertain", timeMs: latest!.timeMs });
       if (latest) out.push(position(latest, false));
       return out;
+    },
+    // When the expected sequence stalls, test a short, *unique* remote phrase.
+    // This diagnostic has no authority to move either the local search or the checker.
+    inspect(e: PhonemeEvidence): EngineEvent[] {
+      if (!index.boundary || cursor < 0 || pending?.confirmed || this.atSurahSeam) return [];
+      for (const ph of e.phonemes) if (ph.p !== index.boundary) {
+        if (tail.length && ph.start - tail[tail.length-1].end > 20) tail.length = 0;
+        tail.push(ph);
+        if (tail.length > 22) tail.shift();
+      }
+      const ph = tail.at(-1), time = ph ? (ph.end + 1) * e.frameMs : 0;
+      if (!ph || time-advancedAt < 900 || time-probedAt < 240 || tail.length < 8) return [];
+      probedAt = time;
+      for (let cut = 0; cut <= tail.length-8; cut++) {
+        const run = tail.slice(cut);
+        if (run.some(p=>p.conf<0.57)) continue;
+        const heard = run.map(p=>p.p).join("");
+        const occurrences = index.grams.get(heard.slice(0,index.gramSize)) ?? [];
+        const matches = occurrences.filter(o=>index.phonemes.startsWith(heard,o));
+        if (matches.length !== 1) continue;
+        const at = matches[0], start = index.wordAt(at), end = index.wordAt(at + heard.length-1);
+        if (index.words[start].start !== at || start===end || (end >= cursor-24 && start <= cursor+4)) continue;
+        const lo=words[Math.max(anchor,cursor-3)].start, hi=words[Math.min(limit,cursor+4)].end;
+        const local=alignSubstring(index.phonemes,lo,hi,heard,o=>words[index.wordAt(o)].start===o);
+        if (local && (local.cost < 2.5*UNIT || local.per < .28)) continue;
+        const w=ref(end)!;
+        return push({type:"position",v:1,referenceVersion:index.version,timeMs:time,state:"locked",expected:null,
+          observed:[{word:w,span:{start:ref(start)!,end:w},confidence:Math.min(...run.map(p=>p.conf)),cost:0,per:0}]});
+      }
+      return [];
     },
     recoveryWindow() {
       return anchor >= 0 && (pending || state === "reacquiring") ?

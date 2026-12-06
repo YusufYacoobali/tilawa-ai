@@ -185,6 +185,7 @@ export function createEngine(options: EngineOptions): Engine {
       const time = policy.onTiming;
       const start = time ? performance.now() : 0;
       const out = sequenceEvents(tracker.push(trackerInput(e)));
+      out.push(...sequence.inspect(e));
       const tracked = time ? performance.now() : 0;
       time?.({ stage: "tracker", ms: tracked - start });
       if (recordLegacyGaps) noteLocks(out);

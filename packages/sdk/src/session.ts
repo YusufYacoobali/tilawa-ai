@@ -124,10 +124,10 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   function start(mode: Session["mode"], passage: Session["passage"], policy: SessionPolicy = {}): Session {
+    const sequence = createHifdhSequence(index, passage);
     const hint = policy.hint ?? passage?.from;
     const trackerOptions = { mode: "free" as const, phrases, acquireMs: TRACKER_ACQUIRE_MS,
-      hint, refinements: policy.refinements };
-    const sequence = createHifdhSequence(index, passage);
+      hint, recoveryWindow: sequence.recoveryWindow, refinements: policy.refinements };
     const basmala = boundaryBasmala(index);
     const passageIssues = new Map<string, CheckerEvent>();
     const sequenceEvents = (events: EngineEvent[]) => events.flatMap((event) =>

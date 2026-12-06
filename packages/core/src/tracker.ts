@@ -19,6 +19,7 @@ import { splitBoundaries } from "./multihead.js";
 
 export interface TrackerOptions {
   hint?: WordRef;
+  recoveryWindow?: () => {from: number; to: number} | null;
   mode?: "free" | "memorization";
   /** Grams occurring more often than this carry too little location information to vote. */
   maxGramOccurrences?: number;
@@ -1156,6 +1157,12 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     observed += ph.p;
     observedConf.push(ph.conf);
     if (!everLocked) {
+      if (raw.length > 512) {
+        const drop = raw.length - 256;
+        raw = raw.slice(drop);
+        rawConf.splice(0, drop);
+        onsetCut = Math.max(0, onsetCut - drop);
+      }
       raw += ph.p;
       for (let i = 0; i < ph.p.length; i++) rawConf.push(ph.conf);
     }
@@ -1827,6 +1834,11 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     for (const ph of evidence.phonemes) {
       const onset = heardEnd >= 0 && isPause(heardEnd, ph.start);
       observe(ph);
+      const recovery = options.recoveryWindow?.();
+      if (recovery) {
+        const match = tryHint(ph, recovery);
+        if (match) { events.push(match); continue; }
+      } else if (hinted.length) hinted = [];
       // refinements.declaredMove: after a move, the first onset after a pause is judged again against the declared
       // opening and its rivals (`rejudge`); so is the onset after a pause while near rivals hold the contest open.
       if (onset && (rejudge === "after" || (openingContest?.held && declaredMove))) {
@@ -2539,8 +2551,8 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     end: endTake,
   };
 
-  function tryHint(ph: DecodedPhoneme): PositionEvent | null {
-    if (hintWord < 0 || everLocked) return null;
+  function tryHint(ph: DecodedPhoneme, recovery?: {from: number; to: number}): PositionEvent | null {
+    if (!recovery && (hintWord < 0 || everLocked)) return null;
     hinted.push(ph);
     if (hinted.length > 24) hinted.shift();
     const cell = Math.floor(ph.end * frameMs! / 240);
@@ -2548,7 +2560,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     lastHintCell = cell;
     // Require a whole distinctive opening from an actual word boundary. A shared
     // phrase (even elsewhere on the same page) must wait for distinguishing audio.
-    for (let skip = 0; skip <= Math.min(4, hinted.length - 6); skip++) {
+    for (let skip = 0; skip <= Math.min(recovery ? 18 : 4, hinted.length - 6); skip++) {
       const phones = hinted.slice(skip);
       if (phones.some(p => p.conf < 0.62)) continue;
       const heard = phones.map(p => p.p).join("");
@@ -2556,7 +2568,8 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
       const matches = offsets.filter(o => index.phonemes.startsWith(heard, o));
       if (matches.length !== 1) continue;
       const at = matches[0], wi = index.wordAt(at);
-      if (Math.abs(wi - hintWord) > 95 || index.words[wi].start !== at || at + heard.length < index.words[wi].end) continue;
+      if (recovery ? wi < recovery.from || wi > recovery.to : Math.abs(wi-hintWord)>95) continue;
+      if (index.words[wi].start !== at || at + heard.length < index.words[wi].end) continue;
       const a = fitAt(at, heard);
       if (!a || a.start !== at || a.cost !== 0) continue;
       const m: Match = { offset: at, length: a.end - at, per: 0, cost: 0, votes: 0, path: a.path };

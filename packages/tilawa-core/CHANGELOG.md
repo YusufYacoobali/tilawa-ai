@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2-tilawah.5
+
+Ordinary Lite and Full sessions compare whole-word Hafs pronunciations on the final, intermediate and timing heads. A bounded second pass can corroborate a localized vowel with the loaded model when microphone processing has capacity. Warnings retain the original audio interval and decision source. Pronunciation cannot change the Hifdh position.
+
 ## 2.0.2-tilawah.4
 
 Both v2 model tiers automatically assess word-internal short vowels in strict Hafs sessions. Each site has an acoustic interval and its own correction history. The SDK reports checker capabilities separately from the model manifest. Exact opening words can be backfilled on acquisition. Shared phrases keep their provisional status. Detailed local evidence export is optional.

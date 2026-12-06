@@ -236,6 +236,7 @@ function wrap(
   };
 
   const close = () => {
+    research.clearAudio?.();
     for (const f of closers.splice(0)) f();
   };
   const pump = async () => {

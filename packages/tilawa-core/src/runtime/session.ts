@@ -17,6 +17,7 @@ import { Resampler } from "./audio.js";
 import { capabilities } from "./capabilities.js";
 import { addInsertionEvidence, insertionCells } from "./seam-insertion.js";
 import { spliceContextFreeGaps } from "./gap-decode.js";
+import { pronunciationReplay } from "./pronunciation-replay.js";
 import { createListener } from "./listener.js";
 import type { ListenerOptions } from "./listener.js";
 import type { LoadedModel } from "./model.js";
@@ -24,10 +25,12 @@ import type { LoadedModel } from "./model.js";
 export interface SessionPolicy {
   /** A visible word suggests a search neighbourhood. It never declares intent. */
   hint?: WordRef;
+  /** Current microphone backlog in milliseconds. Optional secondary work yields to capture. */
+  audioBacklogMs?: () => number;
   /** Observes local scores already computed by normal v2 sessions. */
   onVowelEvidence?: (sample: VowelEvidence) => void;
   /** Local developer instrumentation. Durations use a monotonic wall clock. */
-  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "harakah" | "onnx" | "features" | "decode"; ms: number }) => void;
+  onTiming?: (sample: { stage: "listener" | "tracker" | "checker" | "harakah" | "onnx" | "features" | "decode" | "replay" | "pronunciationWord"; ms: number }) => void;
   /** Decision 5: a self-correction (or a recovered skip) goes `suspected` then `resolved`; count it as a mistake? Default false. */
   countSelfCorrections?: boolean;
   /** When a suspected wrong or added word is confirmed. Default 2.5 s after it. */
@@ -88,6 +91,8 @@ export interface Session {
   endEvidence(): EngineEvent[];
   /** Confirmed errors, plus resolved ones when the policy counts self-corrections. */
   mistakes(): CheckerEvent[];
+  /** Release optional in-memory PCM and invalidate any pending secondary pass. */
+  clearAudio?(): void;
   /** The evidence so far, when the engine records it; otherwise empty. */
   evidence(): PhonemeEvidence[];
 }
@@ -137,9 +142,11 @@ export function createEngine(options: EngineOptions): Engine {
       event.type === "position" ? sequence.push(event) : [event]);
     const tracker = createTracker(index, trackerOptions);
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
+    const replay = harakah ? pronunciationReplay(model,index) : undefined;
     const checkerOptions = {
+      onPronunciationAttempt: replay?.observe,
       strict: true, harakah,
-      ...(policy.onTiming && {onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
+      ...(policy.onTiming && {onPronunciationWordTiming:(ms:number)=>policy.onTiming!({stage:"pronunciationWord",ms}),onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
       onVowelEvidence: policy.onVowelEvidence,
       phrases,
       policy: {
@@ -172,6 +179,7 @@ export function createEngine(options: EngineOptions): Engine {
     };
     const subscribers = new Set<(e: EngineEvent) => void>();
     let queue = Promise.resolve();
+    let queuedMs = 0;
     const emit = (events: EngineEvent[]) => {
       for (const e of events) {
         if (e.type === "checker" && (e.subtype === "passage_deviation" || e.subtype === "declared_opening")) passageIssues.set(e.id, e);
@@ -194,6 +202,7 @@ export function createEngine(options: EngineOptions): Engine {
       const tracked = time ? performance.now() : 0;
       time?.({ stage: "tracker", ms: tracked - start });
       if (recordLegacyGaps) noteLocks(out);
+      if (sequence.suspended) replay?.cancel();
       const checked = checker.push(sequence.suspended ? { ...e, phonemes: [] } : e, out);
       time?.({ stage: "checker", ms: performance.now() - tracked });
       return emit([...out, ...checked]);
@@ -219,15 +228,25 @@ export function createEngine(options: EngineOptions): Engine {
         fn(caps);
         return () => subscribers.delete(fn);
       },
-      pushAudio: (samples, sampleRate) =>
-        serial(async () => {
+      pushAudio: (samples, sampleRate) => {
+        const ms=samples.length*1000/sampleRate;
+        queuedMs+=ms;
+        return serial(async () => {
+          queuedMs-=ms;
           keepAudio(samples, sampleRate);
+          replay?.append(samples,sampleRate);
           const start = policy.onTiming ? performance.now() : 0;
           const e = await listener.push(samples, sampleRate);
           policy.onTiming?.({ stage: "listener", ms: performance.now() - start });
           if (e) cells.add(e);
-          return feed(cells.ready(listener.decoded));
-        }),
+          const live=feed(cells.ready(listener.decoded));
+          if (!replay?.pending)return live;
+          const before=policy.onTiming?performance.now():0;
+          const extra=await replay.step(queuedMs>240 || (policy.audioBacklogMs?.()??0)>240);
+          policy.onTiming?.({stage:"replay",ms:performance.now()-before});
+          return extra.length ? [...live,...emit(extra)] : live;
+        });
+      },
       end: () =>
         serial(async () => {
           if (pcmResampler) {
@@ -237,6 +256,7 @@ export function createEngine(options: EngineOptions): Engine {
           const e = await listener.end();
           if (e) cells.add(e);
           const events = [...feed(cells.rest()), ...finish()];
+          replay?.close();
           if (pcmParts.length) {
             const n = pcmParts.reduce((s, p) => s + p.length, 0);
             const audio = new Float32Array(n);
@@ -280,7 +300,8 @@ export function createEngine(options: EngineOptions): Engine {
         const decoded = e.posteriors && e.posteriors.startFrame + e.posteriors.nFrames;
         return feed(cells.ready(decoded));
       },
-      endEvidence: () => [...feed(cells.rest()), ...finish()],
+      clearAudio: () => replay?.close(),
+      endEvidence: () => { replay?.close(); return [...feed(cells.rest()), ...finish()]; },
       mistakes: () => [...checker.mistakes(), ...[...passageIssues.values()].filter(e => e.state === "confirmed" || (e.state === "resolved" && policy.countSelfCorrections)), ...auxiliaryMistakes],
       evidence: () => options.recordEvidence ? recorded : [],
     };

@@ -1,4 +1,4 @@
-import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, boundaryBasmala, createChecker, createTracker, trackerInput } from "@tilawa/core";
+import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, boundaryBasmala, referenceWord, createChecker, createTracker, trackerInput } from "@tilawa/core";
 import type {
   CapabilityEvent,
   CheckerRefinements,
@@ -141,8 +141,46 @@ export function createEngine(options: EngineOptions): Engine {
     const sequence = createHifdhSequence(index, passage);
     const hint = policy.hint ?? passage?.from;
     const trace = policy.onDiagnostic;
+    // Quran indices bound this ledger regardless of session length. Capture only in a diagnostic session.
+    const siteMasks = trace ? new Map<number, Set<number>>() : null;
+    let firstAccepted = -1, lastAccepted = -1, furthestAccepted = -1;
+    function recordPosition(e: PositionEvent) {
+      const h = e.hifdh;
+      if (!h?.accepted || !h.last || !trace) return;
+      const wi = referenceWord(index,h.last);
+      if (firstAccepted<0) firstAccepted=referenceWord(index,h.anchor??h.last);
+      if(lastAccepted>=0 && wi!==lastAccepted) trace("tracking","progression",{
+        from:index.words[lastAccepted],to:h.last,fromIndex:lastAccepted,toIndex:wi,
+        wordDelta:wi-lastAccepted,occurrence:h.occurrence,timeMs:e.timeMs,verifiedWords:h.verifiedWords});
+      lastAccepted=wi;furthestAccepted=Math.max(furthestAccepted,wi);
+    }
+    function reportCoverage() {
+      if(!trace||!siteMasks)return;
+      const from=passage?referenceWord(index,passage.from):firstAccepted;
+      const to=passage?referenceWord(index,passage.to):furthestAccepted;
+      if(from<0 || to<from)return;
+      let start=-1, count=0;
+      const flush=(last:number)=>{
+        if(start>=0) trace("harakah","unreached-range",{from:index.words[start],to:index.words[last],sites:count,reason:"outside accepted recitation"});
+        start=-1;count=0;
+      };
+      for(let wi=from;wi<=to;wi++){
+        const w=index.words[wi], connected=index.phonemes.slice(w.start,w.end);
+        const sites=[...connected].flatMap((v,i)=>"aiu".includes(v)?[i]:[]);
+        const seen=siteMasks.get(wi);
+        if(!seen && (firstAccepted<0 || wi<firstAccepted || wi>furthestAccepted)){
+          if(start<0)start=wi;count+=sites.length;continue;
+        }
+        flush(wi-1);
+        const missing=sites.filter(i=>!seen?.has(i));
+        if(missing.length)trace("harakah","unassessed-sites",{word:w,arabic:index.wordText?.[wi],connected,sites:missing,
+          reason:seen?"site never scored in aligned visits":"no eligible aligned visit"});
+      }
+      flush(to); siteMasks.clear();
+    }
     const trackerOptions = {
-      ...(trace && { onDecision: (event: PositionEvent, decision: unknown) =>
+      ...(trace && { onRecovery:(frame:number,window:{from:number;to:number},match:PositionEvent|null)=>
+        trace("tracking","local-recovery",{frame,window,match}),onDecision: (event: PositionEvent, decision: unknown) =>
         trace("tracking","tracker",{event,decision}) }), mode: "free" as const, phrases, acquireMs: index.boundary ? 320 : TRACKER_ACQUIRE_MS,
       hint, recoveryWindow: sequence.recoveryWindow, refinements: policy.refinements };
     const basmala = boundaryBasmala(index);
@@ -157,7 +195,12 @@ export function createEngine(options: EngineOptions): Engine {
       onPronunciationAttempt: replay?.observe,
       strict: true, harakah,
       ...(policy.onTiming && {onPronunciationWordTiming:(ms:number)=>policy.onTiming!({stage:"pronunciationWord",ms}),onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
-      onVowelEvidence: policy.onVowelEvidence,
+      onVowelEvidence: siteMasks ? (sample:VowelEvidence)=>{
+        const wi=referenceWord(index,sample.word);
+        let seen=siteMasks.get(wi);
+        if(!seen){seen=new Set();siteMasks.set(wi,seen);}
+        seen.add(sample.site);policy.onVowelEvidence?.(sample);
+      }:policy.onVowelEvidence,
       phrases,
       policy: {
         countResolved: policy.countSelfCorrections ?? false, confirm: policy.confirm, minConfidence: policy.minConfidence, refinements: policy.refinements,
@@ -193,6 +236,7 @@ export function createEngine(options: EngineOptions): Engine {
     const emit = (events: EngineEvent[]) => {
       for (const e of events) {
         if (e.type === "checker" && (e.subtype === "passage_deviation" || e.subtype === "declared_opening")) passageIssues.set(e.id, e);
+        if(trace && e.type==="position")recordPosition(e);
         trace?.(e.type === "position" ? "tracking" : "events","sdk-emitted",{event:e});
         for (const s of subscribers) s(e);
       }
@@ -222,7 +266,8 @@ export function createEngine(options: EngineOptions): Engine {
       const tail = basmala.flush().flatMap(step);
       const out = sequenceEvents(tracker.end());
       if (recordLegacyGaps) noteLocks(out);
-      return [...tail, ...emit([...out, ...checker.end(out), ...sequence.end()])];
+      const events=[...tail, ...emit([...out, ...checker.end(out), ...sequence.end()])];
+      reportCoverage();return events;
     };
     /** Audio calls run one at a time even when the caller doesn't await them (an AudioWorklet callback won't). */
     const serial = <T>(f: () => Promise<T>) => {

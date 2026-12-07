@@ -105,6 +105,7 @@ export interface CheckerV2Options {
 }
 
 export interface CheckerOptions {
+  trace?: import("./diagnostic.js").DiagnosticTrace;
   strict?: boolean;
   harakah?: boolean;
   /** A secondary listener may corroborate a live site, never move its word address. */
@@ -581,6 +582,9 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     if (o.issue.cls === "skipped_passage" && finalState === "confirmed") {
       confirmedSkips.push({ word: o.issue.word, last: o.issue.last });
     }
+    options.trace?.("lexical","decision",{word:toRef(o.issue.word),issue:o.issue,finalState,
+      reason:state ? "forced uncertain" : finalState==="confirmed" ? "certainty gates passed" : "certainty gates failed",
+      sinceMs:o.sinceMs, timeMs:nowMs});
     out.push(event(o, finalState));
   };
 
@@ -687,7 +691,10 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
    * this is the static `llr >= need`; with it, the dual-head fused LLR against an uncertainty-raised margin.
    */
   const clears = (issue: Issue, written: number[][], decoded: number[][], f0: number, f1: number, llr: number, need: number): boolean => {
-    if (!gatingOn()) return llr >= need;
+    if (!gatingOn()) {
+      options.trace?.("lexical","likelihood",{word:toRef(issue.word),cls:issue.cls,f0,f1,llr,need,pass:llr>=need});
+      return llr >= need;
+    }
     // The early head scores the same readings: the best written one against the best decoded one.
     const best = (xs: number[][]) => {
       let m: number | null = null;
@@ -701,7 +708,9 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     const w = best(written), d = best(decoded);
     const llrInter1 = w !== null && d !== null ? w - d : null;
     const stats = { ...heads.stats(f0, f1), entropy: meanEntropy(f0, f1) };
-    return gate({ cls: issue.cls, llrFinal: llr, llrInter1, need, stats }, gating).pass;
+    const decision=gate({ cls: issue.cls, llrFinal: llr, llrInter1, need, stats }, gating);
+    options.trace?.("lexical","likelihood",{word:toRef(issue.word),cls:issue.cls,f0,f1,llr,llrInter1,need,stats,decision});
+    return decision.pass;
   };
 
   /**
@@ -868,8 +877,15 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     watching.clear();
   };
 
-  const sureOf = (o: Open) =>
-    ((declared && !latched) || trackerLocked) && heardSure(o.issue) && supported(o.issue) !== false && flankHeld(o.issue);
+  const sureOf = (o: Open) => {
+    const anchored = (declared && !latched) || trackerLocked;
+    const heard = anchored ? heardSure(o.issue) : undefined;
+    const acoustic = heard ? supported(o.issue) : undefined;
+    const flanks = heard && acoustic !== false ? flankHeld(o.issue) : undefined;
+    options.trace?.("lexical","certainty",{word:toRef(o.issue.word),cls:o.issue.cls,anchored,heard,acoustic,flanks,timeMs:nowMs,
+      reason:!anchored?"unanchored":!heard?"unclear speech":acoustic===false?"acoustics favour written":!flanks?"flank not held":"passed"});
+    return !!flanks;
+  };
 
   /** Confirm frozen slot accusations, or drop the ones that named the copy the continuation rejected. */
   const releaseFrozen = (out: CheckerEvent[], drop: boolean, from = -1, end = Infinity) => {
@@ -1801,16 +1817,20 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       // don't count against that, a garbled word can look like "amin".
       const said = after ? obs.slice(gap.obsFrom, after.obsFrom) : [];
       const expected = words[gap.last].end - words[gap.word].start;
+      options.trace?.("lexical","gap",{word:toRef(gap.word),last:toRef(gap.last),timeMs:nowMs,
+        head,expectedPhones:expected,heard:said,previous:open.get(gap.word)?.issue.cls,
+        enoughSpeech:said.length >= Math.max(MIN_ADDED, expected/2),hasConsonant:said.some(p=>CONSONANTS.has(p.p))});
       if (said.length >= Math.max(MIN_ADDED, expected / 2) && said.some((p) => CONSONANTS.has(p.p))) {
         if (wrong(scoreGap(gap.word, gap.last, said), gap.last)) {
           issues.set(gap.word, { ...gap, cls: "wrong_word", obsTo: after!.obsFrom, observed: said.map((p) => p.p).join(""), stringPath: true });
         }
+        options.trace?.("lexical","omission-rejected",{word:toRef(gap.word),timeMs:nowMs,reason:"speech inside gap",heard:said});
         gap = null;
         return;
       }
       // Words past the head may still be coming: a gap is an omission once the reciter is past it, or already suspected.
       const was = open.get(gap.word)?.issue.cls;
-      if (!(gap.last < head || was === "omitted_word" || was === "skipped_passage")) return void (gap = null);
+      if (!(gap.last < head || was === "omitted_word" || was === "skipped_passage")) { options.trace?.("lexical","omission-rejected",{word:toRef(gap.word),timeMs:nowMs,reason:"not past gap"}); gap=null; return; }
       // One heard stretch, two adjacent words, the outer neighbour already accepted. The alignment kept the
       // stretch on the word its hand costs prefer. Rank the two survivors by the listener channel instead,
       // and move the omission onto the other word when that survivor explains the stretch. The omission
@@ -2519,12 +2539,20 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
 
   const assessVisits = (visits: Pick<Visit,"word"|"obsFrom"|"obsTo"|"covered">[], issues: Map<number,Issue>,
       final: boolean, out: CheckerEvent[], stream = obs) => {
-      if (!trackerLocked || !vowelFrames?.completeInventory) return;
+      const skipped = (v: {word:number},reason:string) => options.trace?.("harakah","not-assessed",{
+        word:toRef(v.word),arabic:index.wordText?.[v.word],connected:ref.slice(words[v.word].start,words[v.word].end),
+        occurrence,timeMs:nowMs, reason});
+      if (!trackerLocked || !vowelFrames?.completeInventory) {
+        if (options.trace) for (const v of visits) skipped(v,!trackerLocked?"tracker unlocked":"incomplete posterior inventory");
+        return;
+      }
       const started = options.onHarakahTiming ? performance.now() : 0;
       for (const v of visits) {
-        if (v.word > cursor || v.obsFrom < 0 || v.obsTo <= v.obsFrom) continue;
+        if (v.word > cursor || v.obsFrom < 0 || v.obsTo <= v.obsFrom) {
+          if (options.trace) skipped(v,v.word>cursor?"ahead of expected cursor":"no aligned phones"); continue;
+        }
         const phones = stream.slice(v.obsFrom, v.obsTo);
-        if (phones.some(p => p.junk)) continue;
+        if (phones.some(p => p.junk)) { if (options.trace) skipped(v,"non-recitation phones"); continue; }
         const w = words[v.word], connected = ref.slice(w.start,w.end);
         const allForms = index.wordForms?.[v.word] ?? [connected];
         const spoken = phones.map(p => p.p).join("");
@@ -2546,11 +2574,11 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
         const signature = [end,spoken,closed,context.onset,context.continuation,
           Math.min(vowelFrames.endFrame,end),Math.min(heads.end,end)].join(":");
         const recent = visitsScored.get(key) ?? [];
-        if (recent.includes(signature)) continue;
+        if (recent.includes(signature)) { if (options.trace) skipped(v,"previously scored identical visit"); continue; }
         visitsScored.set(key,[...recent.slice(-3),signature]);
         if (visitsScored.size > 128) visitsScored.delete(visitsScored.keys().next().value!);
         const beforeWord=options.onPronunciationWordTiming?performance.now():0;
-        const assessed=assessHarakah({word:toRef(v.word),connected,legal,context,phones,ids:tokenId,frames:vowelFrames,heads,frameMs});
+        const assessed=assessHarakah({word:toRef(v.word),connected,legal,context,phones,ids:tokenId,frames:vowelFrames,heads,frameMs,trace:options.trace});
         options.onPronunciationWordTiming?.(performance.now()-beforeWord);
         for (const sample of assessed) {
           options.onVowelEvidence?.(sample);
@@ -2558,6 +2586,8 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
           // a separate warning only when its own acoustic word identity is supported.
           const recognizable = complete || !!sample.localized && !issues.has(v.word);
           const mature = complete || closed && v.covered>=connected.length-1;
+          options.trace?.("harakah","visit",{word:sample.word,site:sample.site,arabic:index.wordText?.[v.word],
+            connected,legal,context,recognizable,mature,complete,closed,occurrence,timeMs:nowMs,sample});
           const pass=occurrence;
           options.onPronunciationAttempt?.(sample,pass,recognizable && mature,second=>{
             if (!trackerLocked || pass!==occurrence) return [];
@@ -2583,6 +2613,13 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
     setWindow();
     steps = align();
     const judged = judge(steps);
+    if (options.trace) {
+      const path = judged?.steps ?? steps;
+      options.trace("lexical","alignment",{timeMs:nowMs,final,occurrence,anchor,cursor,
+        observations:obs.map(p=>[p.p,p.start,p.end,p.conf]),steps:path,
+        visits:judged?.visits.map(v=>({...v,location:toRef(v.word),expected:ref.slice(words[v.word].start,words[v.word].end),arabic:index.wordText?.[v.word]})),
+        candidates:judged ? [...judged.issues.values()].map(i=>({...i,location:toRef(i.word)})):[]});
+    }
     if (options.strict && index.boundary && judged) {
       for (let i=1;i<judged.visits.length;i++) {
         const prev = judged.visits[i-1], other = judged.visits[i];
@@ -2697,7 +2734,9 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
       }
     }
     for (const [wi, issue] of issues) {
-      if (open.has(wi) || decided.has(wi)) continue;
+      if (open.has(wi) || decided.has(wi)) {
+        options.trace?.("lexical","candidate-rejected",{word:toRef(wi),issue,reason:decided.has(wi)?"previously decided":"candidate already open",timeMs:nowMs}); continue;
+      }
       if (issue.cls === "skipped_passage" && overlapsConfirmedSkip(issue.word, issue.last)) continue;
       const o: Open = { id: `${words[wi].surah}:${words[wi].ayah}:${words[wi].word}#${++seq}`, issue, sinceMs: nowMs, ...(occurrencesOn ? { occurrence } : {}) };
       const stray = strayWords.get(wi);
@@ -2722,6 +2761,9 @@ export function createChecker(index: ReferenceIndex, options: CheckerOptions = {
           followed &&
           (strongContinuation || confirm.after === "next-word" || nowMs - o.sinceMs >= confirm.ms || (final && declared && (!latched || (policy.finaliseFree ?? true)) && [...right].some((wi) => wi > issue.last)));
       // A slot the two copies disagree on stays open until the continuation picks a copy.
+      options.trace?.("lexical","confirmation-gates",{word:toRef(issue.word),issue,timeMs:nowMs,
+        occurrence,final,past,followed,strongContinuation:!!strongContinuation,due,held:heldSlot(issue.word),
+        confirm,sinceMs:o.sinceMs,reached,head});
       if (heldSlot(issue.word)) continue;
       if (due) decide(o, out);
       // The session ended first. A declared passage (or a latched free one, with `finaliseFree`) confirms once a later

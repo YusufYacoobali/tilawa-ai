@@ -5,7 +5,20 @@ import { Fbank } from "./fbank.js";
 import type { LoadedModel, Tensor } from "./model.js";
 import { SnrEstimator } from "./snr.js";
 
+export interface AcousticWindow {
+  replayOffsetMs?: number;
+  startFrame: number;
+  validFrames: number;
+  frameMs: number;
+  sampleRate: number;
+  inputSamples: [number, number];
+  availableSamples: number;
+  tokens: readonly string[];
+  phonemes: DecodedPhoneme[];
+  outputs: Record<string, { dims: readonly number[]; data: Float32Array }>;
+}
 export interface ListenerOptions {
+  onAcousticWindow?: (window: AcousticWindow) => void;
   onTiming?: (s: { stage: "onnx" | "features" | "decode"; ms: number }) => void;
   /** Attach per-frame top-k posteriors to each chunk: the checker's local-window check reads them. Default false; sessions turn it on. */
   posteriors?: boolean;
@@ -57,6 +70,7 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
     }),
   );
   let feats: Float32Array[] = [];
+  let inputSamples = 0;
   let consumed = 0;
   let fbankFrames = 0;
   /** Output frames decoded so far, and the first frame not yet emitted. */
@@ -124,6 +138,7 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
   const inputWindow = new Float32Array(m.window * m.fbank.mels);
   const order = Uint32Array.from({length:vocab},(_,i)=>i);
   async function step(window: Float32Array[], keep: number) {
+    const firstPhone = done.length;
     const x = inputWindow;
     window.forEach((f, i) => x.set(f, i * m.fbank.mels));
     const before = options.onTiming ? performance.now() : 0;
@@ -167,6 +182,18 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
       done.push(open);
       open = null;
       carried = true;
+    }
+    if (options.onAcousticWindow) {
+      const outputs: AcousticWindow["outputs"] = {};
+      for (const name of ["log_probs", ...V2_HEADS]) {
+        const t = out[name];
+        if (t) outputs[name] = { dims: t.dims, data: t.data as Float32Array };
+      }
+      const startFrame = outFrames - n;
+      const start = startFrame * m.frameMs * m.sampleRate / 1000;
+      options.onAcousticWindow({startFrame, validFrames:n, frameMs:m.frameMs,
+        sampleRate:m.sampleRate, inputSamples:[start, start + (m.window-1)*160 + 400],
+        availableSamples:inputSamples, tokens:m.tokens, phonemes:done.slice(firstPhone), outputs});
     }
   }
 
@@ -219,6 +246,7 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
         samples = resampler.push(samples);
       }
       const t = options.onTiming ? performance.now() : 0;
+      if (options.onAcousticWindow) inputSamples += samples.length;
       const f = fbank.push(samples);
       options.onTiming?.({stage:"features", ms:performance.now()-t});
       fbankFrames += f.length;
@@ -229,7 +257,9 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
     },
     async end() {
       if (resampler) {
-        const f = fbank.push(resampler.flush());
+        const tail = resampler.flush();
+        if (options.onAcousticWindow) inputSamples += tail.length;
+        const f = fbank.push(tail);
         fbankFrames += f.length;
         feats.push(...f);
         if (wantHeads && (multi || outFrames === 0)) for (const x of f) snrFrames.push(snr.push(x));

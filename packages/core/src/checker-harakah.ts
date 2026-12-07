@@ -41,6 +41,7 @@ export interface VowelEvidence {
   result: "agreement" | "candidate" | "abstain";
 }
 export type PronunciationInput = {
+  trace?: import("./diagnostic.js").DiagnosticTrace;
   context?: { onset: boolean; continuation: boolean };
   word: WordRef;
   connected: string;

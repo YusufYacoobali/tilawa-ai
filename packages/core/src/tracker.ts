@@ -18,6 +18,7 @@ import type { HypothesisOptions } from "./hypotheses.js";
 import { splitBoundaries } from "./multihead.js";
 
 export interface TrackerOptions {
+  onDecision?: (event: PositionEvent, trace: TrackerTrace) => void;
   hint?: WordRef;
   recoveryWindow?: () => {from: number; to: number; expected?: number; foreign?: number} | null;
   mode?: "free" | "memorization";
@@ -1120,6 +1121,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     const out = marked(event);
     if (openingContest) pageLit(openingContest, out);
     last = out;
+    if (options.onDecision) options.onDecision(out,trace(from));
     return options.trace ? { ...out, trace: trace(from) } : out;
   };
   const bare = (event: PositionEvent) => {

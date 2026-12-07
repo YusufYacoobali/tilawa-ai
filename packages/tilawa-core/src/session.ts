@@ -95,7 +95,7 @@ export interface TilawaSession {
   onEnded(fn: () => void): () => void;
   /** Evidence from another listener, bypassing the model (tests, replays). Don't mix with `pushAudio`. */
   pushEvidence(evidence: PhonemeEvidence): EngineEvent[];
-  endEvidence(): EngineEvent[];
+  endEvidence(tail?: PhonemeEvidence): EngineEvent[];
   /** Confirmed errors, plus resolved ones when the policy counts self-corrections. */
   mistakes(): CheckerEvent[];
   /** The evidence so far when the engine records it (`recordEvidence`); otherwise empty. */
@@ -340,9 +340,9 @@ function wrap(
       if (state !== "active" || !inner) throw ended("pushEvidence after the session ended");
       return inner.pushEvidence(e);
     },
-    endEvidence() {
+    endEvidence(tail) {
       if (state !== "active" || !inner) throw ended("endEvidence after the session ended");
-      const events = inner.endEvidence();
+      const events = inner.endEvidence(tail);
       state = "ended";
       ending = Promise.resolve(events);
       close();

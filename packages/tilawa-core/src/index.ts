@@ -20,7 +20,8 @@ export type {
   TilawaSession,
 } from "./session.js";
 export type { Microphone, MicrophoneOptions, LoadProgress, Tilawa, TilawaModelInfo, TilawaOptions } from "./tilawa.js";
-export type { ListenerOptions } from "./runtime/listener.js";
+export type { DiagnosticTrace } from "./engine/diagnostic.js";
+export type { AcousticWindow, ListenerOptions } from "./runtime/listener.js";
 export type { VadOptions } from "./runtime/audio.js";
 
 // Events (schema v1)
@@ -62,6 +63,6 @@ export type { InferenceBackend, LoadedModel, ModelManifest, StateSpec, Tensor } 
 // Defaults, version, errors
 export { DEFAULTS, REFERENCE, REFERENCES } from "./defaults.js";
 export type { ReferenceFile } from "./defaults.js";
-export { SDK_VERSION } from "./version.js";
+export { SDK_VERSION, ENGINE_REVISION } from "./version.js";
 export { MicrophoneError, ModelBudgetError, ModelIntegrityError, SessionEndedError, TilawaLoadError } from "./errors.js";
 export type { LoadStage, MicrophoneErrorReason } from "./errors.js";

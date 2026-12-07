@@ -1,4 +1,4 @@
-import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, boundaryBasmala, createChecker, createTracker, trackerInput } from "../engine/index.js";
+import { EVENT_SCHEMA_VERSION, HeadsBuffer, TRACKER_ACQUIRE_MS, createHifdhSequence, boundaryBasmala, referenceWord, createChecker, createTracker, trackerInput } from "../engine/index.js";
 import type {
   CapabilityEvent,
   CheckerRefinements,
@@ -12,6 +12,8 @@ import type {
   TrackerRefinements,
   WordRef,
   VowelEvidence,
+  DiagnosticTrace,
+  PositionEvent,
 } from "../engine/index.js";
 import { Resampler } from "./audio.js";
 import { capabilities } from "./capabilities.js";
@@ -23,6 +25,10 @@ import type { ListenerOptions } from "./listener.js";
 import type { LoadedModel } from "./model.js";
 
 export interface SessionPolicy {
+  onDiagnostic?: DiagnosticTrace;
+  onAcousticWindow?: ListenerOptions["onAcousticWindow"];
+  /** Actual listener/checker transport, including its production quantization. */
+  onListenerEvidence?: (e: PhonemeEvidence, final: boolean) => void;
   /** A visible word suggests a search neighbourhood. It never declares intent. */
   hint?: WordRef;
   /** Current microphone backlog in milliseconds. Optional secondary work yields to capture. */
@@ -88,7 +94,7 @@ export interface Session {
   end(): Promise<EngineEvent[]>;
   /** Evidence from another listener, bypassing the model; use `endEvidence` to finish. */
   pushEvidence(evidence: PhonemeEvidence): EngineEvent[];
-  endEvidence(): EngineEvent[];
+  endEvidence(tail?: PhonemeEvidence): EngineEvent[];
   /** Confirmed errors, plus resolved ones when the policy counts self-corrections. */
   mistakes(): CheckerEvent[];
   /** Release optional in-memory PCM and invalidate any pending secondary pass. */
@@ -134,7 +140,48 @@ export function createEngine(options: EngineOptions): Engine {
   function start(mode: Session["mode"], passage: Session["passage"], policy: SessionPolicy = {}): Session {
     const sequence = createHifdhSequence(index, passage);
     const hint = policy.hint ?? passage?.from;
-    const trackerOptions = { mode: "free" as const, phrases, acquireMs: index.boundary ? 320 : TRACKER_ACQUIRE_MS,
+    const trace = policy.onDiagnostic;
+    // Quran indices bound this ledger regardless of session length. Capture only in a diagnostic session.
+    const siteMasks = trace ? new Map<number, Set<number>>() : null;
+    let firstAccepted = -1, lastAccepted = -1, furthestAccepted = -1;
+    function recordPosition(e: PositionEvent) {
+      const h = e.hifdh;
+      if (!h?.accepted || !h.last || !trace) return;
+      const wi = referenceWord(index,h.last);
+      if (firstAccepted<0) firstAccepted=referenceWord(index,h.anchor??h.last);
+      if(lastAccepted>=0 && wi!==lastAccepted) trace("tracking","progression",{
+        from:index.words[lastAccepted],to:h.last,fromIndex:lastAccepted,toIndex:wi,
+        wordDelta:wi-lastAccepted,occurrence:h.occurrence,timeMs:e.timeMs,verifiedWords:h.verifiedWords});
+      lastAccepted=wi;furthestAccepted=Math.max(furthestAccepted,wi);
+    }
+    function reportCoverage() {
+      if(!trace||!siteMasks)return;
+      const from=passage?referenceWord(index,passage.from):firstAccepted;
+      const to=passage?referenceWord(index,passage.to):furthestAccepted;
+      if(from<0 || to<from)return;
+      let start=-1, count=0;
+      const flush=(last:number)=>{
+        if(start>=0) trace("harakah","unreached-range",{from:index.words[start],to:index.words[last],sites:count,reason:"outside accepted recitation"});
+        start=-1;count=0;
+      };
+      for(let wi=from;wi<=to;wi++){
+        const w=index.words[wi], connected=index.phonemes.slice(w.start,w.end);
+        const sites=[...connected].flatMap((v,i)=>"aiu".includes(v)?[i]:[]);
+        const seen=siteMasks.get(wi);
+        if(!seen && (firstAccepted<0 || wi<firstAccepted || wi>furthestAccepted)){
+          if(start<0)start=wi;count+=sites.length;continue;
+        }
+        flush(wi-1);
+        const missing=sites.filter(i=>!seen?.has(i));
+        if(missing.length)trace("harakah","unassessed-sites",{word:w,arabic:index.wordText?.[wi],connected,sites:missing,
+          reason:seen?"site never scored in aligned visits":"no eligible aligned visit"});
+      }
+      flush(to); siteMasks.clear();
+    }
+    const trackerOptions = {
+      ...(trace && { onRecovery:(frame:number,window:{from:number;to:number},match:PositionEvent|null)=>
+        trace("tracking","local-recovery",{frame,window,match}),onDecision: (event: PositionEvent, decision: unknown) =>
+        trace("tracking","tracker",{event,decision}) }), mode: "free" as const, phrases, acquireMs: index.boundary ? 320 : TRACKER_ACQUIRE_MS,
       hint, recoveryWindow: sequence.recoveryWindow, refinements: policy.refinements };
     const basmala = boundaryBasmala(index);
     const passageIssues = new Map<string, CheckerEvent>();
@@ -142,12 +189,18 @@ export function createEngine(options: EngineOptions): Engine {
       event.type === "position" ? sequence.push(event) : [event]);
     const tracker = createTracker(index, trackerOptions);
     const recordLegacyGaps = options.recordEvidence && !index.boundary;
-    const replay = harakah ? pronunciationReplay(model,index) : undefined;
+    const replay = harakah ? pronunciationReplay(model,index,trace,policy.onAcousticWindow) : undefined;
     const checkerOptions = {
+      trace,
       onPronunciationAttempt: replay?.observe,
       strict: true, harakah,
       ...(policy.onTiming && {onPronunciationWordTiming:(ms:number)=>policy.onTiming!({stage:"pronunciationWord",ms}),onHarakahTiming:(ms:number)=>policy.onTiming!({stage:"harakah",ms})}),
-      onVowelEvidence: policy.onVowelEvidence,
+      onVowelEvidence: siteMasks ? (sample:VowelEvidence)=>{
+        const wi=referenceWord(index,sample.word);
+        let seen=siteMasks.get(wi);
+        if(!seen){seen=new Set();siteMasks.set(wi,seen);}
+        seen.add(sample.site);policy.onVowelEvidence?.(sample);
+      }:policy.onVowelEvidence,
       phrases,
       policy: {
         countResolved: policy.countSelfCorrections ?? false, confirm: policy.confirm, minConfidence: policy.minConfidence, refinements: policy.refinements,
@@ -155,7 +208,7 @@ export function createEngine(options: EngineOptions): Engine {
       ...(passage && { passage }),
     };
     const checker = createChecker(index, checkerOptions);
-    const listener = createListener(model, { posteriors: true, ...options.listener, onTiming: policy.onTiming, ...(harakah && { posteriors: true, heads: true, topK: index.tokens.size + 1 }) });
+    const listener = createListener(model, { posteriors: true, ...options.listener, onAcousticWindow: policy.onAcousticWindow, onTiming: policy.onTiming, ...(harakah && { posteriors: true, heads: true, topK: index.tokens.size + 1 }) });
     const wordIndex = recordLegacyGaps ? new Map(index.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i])) : undefined;
     const locks: { wi: number; timeMs: number }[] = [];
     const noteLocks = (events: EngineEvent[]) => {
@@ -183,6 +236,8 @@ export function createEngine(options: EngineOptions): Engine {
     const emit = (events: EngineEvent[]) => {
       for (const e of events) {
         if (e.type === "checker" && (e.subtype === "passage_deviation" || e.subtype === "declared_opening")) passageIssues.set(e.id, e);
+        if(trace && e.type==="position")recordPosition(e);
+        trace?.(e.type === "position" ? "tracking" : "events","sdk-emitted",{event:e});
         for (const s of subscribers) s(e);
       }
       return events;
@@ -211,7 +266,8 @@ export function createEngine(options: EngineOptions): Engine {
       const tail = basmala.flush().flatMap(step);
       const out = sequenceEvents(tracker.end());
       if (recordLegacyGaps) noteLocks(out);
-      return [...tail, ...emit([...out, ...checker.end(out), ...sequence.end()])];
+      const events=[...tail, ...emit([...out, ...checker.end(out), ...sequence.end()])];
+      reportCoverage();return events;
     };
     /** Audio calls run one at a time even when the caller doesn't await them (an AudioWorklet callback won't). */
     const serial = <T>(f: () => Promise<T>) => {
@@ -238,11 +294,13 @@ export function createEngine(options: EngineOptions): Engine {
           const start = policy.onTiming ? performance.now() : 0;
           const e = await listener.push(samples, sampleRate);
           policy.onTiming?.({ stage: "listener", ms: performance.now() - start });
-          if (e) cells.add(e);
+          if (e) { policy.onListenerEvidence?.(e,false); cells.add(e); }
           const live=feed(cells.ready(listener.decoded));
           if (!replay?.pending)return live;
           const before=policy.onTiming?performance.now():0;
-          const extra=await replay.step(queuedMs>240 || (policy.audioBacklogMs?.()??0)>240);
+          const backlog = queuedMs > 240 ? queuedMs : (policy.audioBacklogMs?.() ?? 0);
+          trace?.("replay","budget",{sdkQueueMs:queuedMs,backlogMs:backlog});
+          const extra=await replay.step(queuedMs>240 || backlog>240);
           policy.onTiming?.({stage:"replay",ms:performance.now()-before});
           return extra.length ? [...live,...emit(extra)] : live;
         });
@@ -254,7 +312,7 @@ export function createEngine(options: EngineOptions): Engine {
             if (tail.length) pcmParts.push(Float32Array.from(tail));
           }
           const e = await listener.end();
-          if (e) cells.add(e);
+          if (e) { policy.onListenerEvidence?.(e,true); cells.add(e); }
           const events = [...feed(cells.rest()), ...finish()];
           replay?.close();
           if (pcmParts.length) {
@@ -301,7 +359,7 @@ export function createEngine(options: EngineOptions): Engine {
         return feed(cells.ready(decoded));
       },
       clearAudio: () => replay?.close(),
-      endEvidence: () => { replay?.close(); return [...feed(cells.rest()), ...finish()]; },
+      endEvidence: (tail) => { if (tail) cells.add(tail); replay?.close(); return [...feed(cells.rest()), ...finish()]; },
       mistakes: () => [...checker.mistakes(), ...[...passageIssues.values()].filter(e => e.state === "confirmed" || (e.state === "resolved" && policy.countSelfCorrections)), ...auxiliaryMistakes],
       evidence: () => options.recordEvidence ? recorded : [],
     };

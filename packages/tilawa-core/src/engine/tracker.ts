@@ -18,6 +18,8 @@ import type { HypothesisOptions } from "./hypotheses.js";
 import { splitBoundaries } from "./multihead.js";
 
 export interface TrackerOptions {
+  onRecovery?: (frame:number,window:{from:number;to:number},match:PositionEvent|null) => void;
+  onDecision?: (event: PositionEvent, trace: TrackerTrace) => void;
   hint?: WordRef;
   recoveryWindow?: () => {from: number; to: number; expected?: number; foreign?: number} | null;
   mode?: "free" | "memorization";
@@ -1120,6 +1122,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
     const out = marked(event);
     if (openingContest) pageLit(openingContest, out);
     last = out;
+    if (options.onDecision) options.onDecision(out,trace(from));
     return options.trace ? { ...out, trace: trace(from) } : out;
   };
   const bare = (event: PositionEvent) => {
@@ -1837,6 +1840,7 @@ export function createTracker(index: ReferenceIndex, options: TrackerOptions = {
       const recovery = options.recoveryWindow?.();
       if (recovery) {
         const match = tryHint(ph, recovery);
+        options.onRecovery?.(ph.start,recovery,match??null);
         if (match) { events.push(match); continue; }
       } else if (hinted.length) hinted = [];
       // refinements.declaredMove: after a move, the first onset after a pause is judged again against the declared

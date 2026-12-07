@@ -83,6 +83,8 @@ export function scorePronunciation(
     coverage: VowelEvidence["coverage"],
     reason: string,
   ): VowelEvidence {
+    input.trace?.("harakah","deferred",{word,site:s.site,expected:s.expected,connected,legal:input.legal,
+      intervalMs:wordInterval,reason,coverage});
     input.reject?.(s.site, reason);
     return {
       ...s,
@@ -372,6 +374,15 @@ export function scorePronunciation(
       if (strong < 2) reasons.push("head support");
       if (lead < 2.2) reasons.push("vowel identity separation");
     }
+    input.trace?.("harakah","hypotheses",{word,site:site.site,expected,heard,connected,spoken,legal,base,joint,
+      wordInterval,intervalMs:[start*frameMs,end*frameMs],forms,legalAt,values,contrasts,fused,peak,
+      likelihoods:[...cache].map(([form,nll])=>({form,nll})),spans:localization?.spans,supported,count,
+      availableHeads, votes,strong,lead,heardIndex,signal,clean,located,exact,agreement,coherentAgreement,
+      absenceSupported,presence,candidate,voicedConsensus,reliable,result,reasons,
+      thresholds:{snrDb:8,peakPresence:.55,weakPeak:.15,timingVsBlank:3,candidateScore:1.3,lead:.8,
+        strongHead:[2,2,4],voteHead:[1,1,2],strongVotes:multi?2:1,confirmationLead:2.2,
+        identityMain:3,identityTiming:4,consensusPeak:.7,consensusLead:1,agreementPeak:.6,
+        agreementLead:1,absenceMain:3,absenceTiming:6,absencePeak:.22}});
     out.push({
       ...site,
       word,

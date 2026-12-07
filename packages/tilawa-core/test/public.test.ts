@@ -40,7 +40,7 @@ describe("package", () => {
 
   it("exports a curated, runtime-neutral root", () => {
     expect(Object.keys(root).sort()).toEqual([
-      "ALL_CLASSES", "DEFAULTS", "EVENT_SCHEMA_VERSION", "MEMORIZATION_CLASSES", "MODEL_BUDGET_BYTES", "MODEL_REGISTRY",
+      "ALL_CLASSES", "DEFAULTS", "ENGINE_REVISION", "EVENT_SCHEMA_VERSION", "MEMORIZATION_CLASSES", "MODEL_BUDGET_BYTES", "MODEL_REGISTRY",
       "MODEL_REGISTRY_V1", "MicrophoneError", "ModelBudgetError", "ModelIntegrityError", "REFERENCE", "REFERENCES",
       "SDK_VERSION", "SessionEndedError",
       "TilawaLoadError", "ayahsRecited", "createEngine", "fetchModel", "loadReferenceIndex", "memoryStorage", "ortBackend", "withBase",

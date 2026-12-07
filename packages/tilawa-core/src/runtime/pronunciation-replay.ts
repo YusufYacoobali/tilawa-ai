@@ -13,6 +13,8 @@ import type {
   ReferenceIndex,
   VowelEvidence,
 } from "../engine/index.js";
+import type { DiagnosticTrace } from "../engine/index.js";
+import type { AcousticWindow } from "./listener.js";
 import { createListener } from "./listener.js";
 import type { LoadedModel } from "./model.js";
 
@@ -76,7 +78,7 @@ interface Job {
   until: number;
   decide: (s: VowelEvidence) => CheckerEvent[];
 }
-export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
+export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex, trace?: DiagnosticTrace, onWindow?: (w: AcousticWindow) => void) {
   const ring = new RecentPcm();
   const ids = new Map([...model.manifest.tokens].map((p, i) => [p, i + 1]));
   let current: Job | null = null;
@@ -84,12 +86,14 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
   let lastOffer = -Infinity,
     closed = false;
   const tried = new Map<string, number>();
-  const clear = () => {
+  const clear = (reason?: string) => {
+    if (reason && current) trace?.("replay","cancelled",{key:current.key,occurrence:current.occurrence,reason,clockMs:ring.clock});
     current = null;
     active = null;
   };
   function start(job: Job, pcm: Float32Array) {
     const listener = createListener(model, {
+      ...(onWindow && {onAcousticWindow:(window: AcousticWindow)=>onWindow({...window,replayOffsetMs:job.from})}),
       heads: true,
       posteriors: true,
       topK: ids.size + 1,
@@ -133,7 +137,9 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
         heads,
         frames,
         frameMs: model.manifest.frameMs,
+        trace: trace && ((_,kind,data)=>trace("replay",kind,{...data,key:job.key,replayOffsetMs:job.from})),
       }).find((s) => s.site === job.source.site);
+      trace?.("replay","rescored",{key:job.key,occurrence:job.occurrence,from:job.from,until:job.until,phones,original:job.source,result});
       if (
         result?.result !== "candidate" ||
         !result.reliable ||
@@ -153,11 +159,11 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
       if (closed) return;
       if (!Number.isFinite(rate) || rate < 8000 || rate > 192000) {
         closed = true;
-        clear();
+        clear("unsupported sample rate");
         ring.clear();
         return;
       }
-      if (ring.rate && rate !== ring.rate) clear();
+      if (ring.rate && rate !== ring.rate) clear("sample rate changed");
       ring.append(pcm, rate);
     },
     observe(
@@ -166,7 +172,9 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
       eligible: boolean,
       decide: Job["decide"],
     ) {
-      if (closed || !ring.rate || !s.wordIntervalMs) return;
+      if (closed || !ring.rate || !s.wordIntervalMs) {
+        trace?.("replay","ineligible",{word:s.word,site:s.site,reason:closed?"closed":!ring.rate?"no PCM":"missing word interval"}); return;
+      }
       const key = [s.word.surah, s.word.ayah, s.word.word, s.site].join("/");
       if (
         current?.key === key &&
@@ -176,7 +184,7 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
           current.source.heard !== s.heard ||
           s.wordIntervalMs[0] >= current.source.wordIntervalMs![1])
       )
-        clear();
+        clear("superseded visit");
       if (
         current ||
         !eligible ||
@@ -188,16 +196,22 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
         s.coverage !== "uncertain" ||
         (s.voicedPeak ?? 0) < 0.15 ||
         Math.max(s.margin, s.earlyMargin ?? 0, (s.timingMargin ?? 0) / 2) < 1.5
-      )
+      ) {
+        trace?.("replay","ineligible",{key,occurrence,eligible,reason:current?"job pending":!eligible?"immature visit":
+          !s.expected||!s.heard?"absence":s.expected===s.heard?"agreement":s.reliable?"already reliable":
+          !s.localized?"unlocalized":s.coverage!=="uncertain"?"coverage":(s.voicedPeak??0)<.15?"weak voiced peak":"weak head margin"});
         return;
+      }
       const [a, b] = s.wordIntervalMs;
       if (
         ring.clock - b > 1800 ||
         b - a > 2500 ||
         ring.clock - lastOffer < 1000 ||
         (tried.get(key) ?? -1) > a
-      )
-        return;
+      ) {
+        trace?.("replay","ineligible",{key,occurrence,reason:ring.clock-b>1800?"stale evidence":b-a>2500?"word too long":
+          ring.clock-lastOffer<1000?"rate limited":"already tried",clockMs:ring.clock,interval:[a,b]}); return;
+      }
       lastOffer = ring.clock;
       tried.set(key, b);
       if (tried.size > 128) tried.delete(tried.keys().next().value!);
@@ -209,19 +223,20 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
         from: Math.max(0, a - 1000),
         until: b + 160,
       };
+      trace?.("replay","scheduled",{key,occurrence,from:current.from,until:current.until,original:s,clockMs:ring.clock});
     },
     async step(busy: boolean): Promise<CheckerEvent[]> {
       const job = current;
       if (!job) return [];
       if (busy || ring.clock - job.until > 2400) {
-        clear();
+        clear(busy?"live backlog":"job expired");
         return [];
       }
       if (ring.clock < job.until) return [];
       if (!active) {
         const pcm = ring.slice(job.from, job.until);
         if (!pcm) {
-          clear();
+          clear("PCM outside ring");
           return [];
         }
         active = start(job, pcm);
@@ -231,20 +246,23 @@ export function pronunciationReplay(model: LoadedModel, index: ReferenceIndex) {
         events = await active();
       } catch {
         // An optional replay failure must not terminate the primary listener.
-        clear();
+        clear("inference failure");
         return [];
       }
       if (current !== job) return [];
-      if (events !== null) clear();
+      if (events !== null) {
+        trace?.("replay","finished",{key:job.key,occurrence:job.occurrence,recovered:events.some(e=>e.state==="confirmed"),events});
+        clear();
+      }
       return events ?? [];
     },
     get pending() {
       return !!current;
     },
-    cancel: clear,
+    cancel: () => clear("passage suspended"),
     close() {
       closed = true;
-      clear();
+      clear("session ended");
       tried.clear();
       ring.clear();
     },

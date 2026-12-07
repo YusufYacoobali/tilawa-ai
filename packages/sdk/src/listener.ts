@@ -193,7 +193,7 @@ export function createListener(model: LoadedModel, options: ListenerOptions = {}
       const start = startFrame * m.frameMs * m.sampleRate / 1000;
       options.onAcousticWindow({startFrame, validFrames:n, frameMs:m.frameMs,
         sampleRate:m.sampleRate, inputSamples:[start, start + (m.window-1)*160 + 400],
-        availableSamples:inputSamples, tokens:m.tokens, phonemes:done.slice(firstPhone), outputs});
+        availableSamples:inputSamples, tokens:[...m.tokens], phonemes:done.slice(firstPhone), outputs});
     }
   }
 
